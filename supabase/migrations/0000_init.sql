@@ -7,7 +7,7 @@ create table organizations (
   name text not null,
   plan text not null default 'trial',
   subscription_status text not null default 'trialing',
-  trial_ends_at timestamptz default (now() + interval '21 days'),
+  trial_ends_at timestamptz default (now() + interval '14 days'),
   created_at timestamptz default now()
 );
 
