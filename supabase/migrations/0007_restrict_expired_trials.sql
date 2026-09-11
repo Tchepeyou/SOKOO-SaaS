@@ -9,7 +9,7 @@ returns boolean language sql stable as $$
     and
     exists (
       select 1 from public.organizations o
-      where o.id = org_id and coalesce(o.trial_ends_at, o.created_at + interval '14 days') < now()
+      where o.id = org_id and (o.created_at + interval '14 days') < now()
     )
   )
 $$;
