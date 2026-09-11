@@ -19,6 +19,7 @@ export default function DashboardLayout({
 }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isAuthorized, setIsAuthorized] = useState<boolean | null>(null);
+  const [isLocked, setIsLocked] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
 
@@ -70,7 +71,7 @@ export default function DashboardLayout({
 
         const userId = data.session?.user?.id;
         
-        let isTrialExpired = false;
+        let isTrialExpired = localStorage.getItem('isTrialExpired') === 'true';
         let role = null;
 
         if (userId) {
@@ -103,12 +104,19 @@ export default function DashboardLayout({
               if (org) {
                 const hasActiveSub = org.subscriptions && Array.isArray(org.subscriptions) && org.subscriptions.some((s: any) => s.status === 'active');
                 console.log("hasActiveSub:", hasActiveSub);
-                if (!hasActiveSub) {
+                if (hasActiveSub) {
+                   isTrialExpired = false;
+                   localStorage.setItem('isTrialExpired', 'false');
+                } else {
                   let trialEndsAt = org.trial_ends_at ? new Date(org.trial_ends_at) : new Date(new Date(org.created_at).getTime() + 14 * 24 * 60 * 60 * 1000);
                   console.log("trialEndsAt:", trialEndsAt, "now:", new Date());
                   if (trialEndsAt.getTime() < new Date().getTime()) {
                     isTrialExpired = true;
+                    localStorage.setItem('isTrialExpired', 'true');
                     console.log("IS TRIAL EXPIRED SET TO TRUE!");
+                  } else {
+                    isTrialExpired = false;
+                    localStorage.setItem('isTrialExpired', 'false');
                   }
                 }
               }
@@ -135,6 +143,7 @@ export default function DashboardLayout({
     function handleRoleRedirect(role: string, isTrialExpired: boolean = false) {
       console.log("Inside handleRoleRedirect. role:", role, "isTrialExpired:", isTrialExpired, "pathname:", pathname);
       if (isTrialExpired) {
+        setIsLocked(true);
         if (role === 'admin' || role === 'owner' || role === 'Propriétaire' || role === 'Administrateur') {
            if (pathname !== '/dashboard/settings') {
              console.log("Redirecting owner to settings");
@@ -149,6 +158,7 @@ export default function DashboardLayout({
            }
         }
       } else {
+        setIsLocked(false);
         if (role === 'employee' || role === 'Vendeur') {
           if (pathname !== '/dashboard/pos' && pathname !== '/dashboard/sales') {
             router.push("/dashboard/pos");
@@ -178,23 +188,31 @@ export default function DashboardLayout({
   return (
     <LocationProvider>
       <div className="flex h-screen overflow-hidden print:h-auto print:overflow-visible print:block bg-slate-50 dark:bg-slate-950">
-        <div className="print:hidden">
-          <Sidebar isOpen={isSidebarOpen} setIsOpen={setIsSidebarOpen} />
-        </div>
-        <div className="flex flex-col flex-1 overflow-hidden print:overflow-visible print:block w-full relative z-0">
+        {!isLocked && (
           <div className="print:hidden">
-            <Header setSidebarOpen={setIsSidebarOpen} />
+            <Sidebar isOpen={isSidebarOpen} setIsOpen={setIsSidebarOpen} />
           </div>
+        )}
+        <div className="flex flex-col flex-1 overflow-hidden print:overflow-visible print:block w-full relative z-0">
+          {!isLocked && (
+            <div className="print:hidden">
+              <Header setSidebarOpen={setIsSidebarOpen} />
+            </div>
+          )}
           <main className="flex-1 overflow-y-auto print:overflow-visible bg-white md:rounded-tl-3xl md:border-t md:border-l md:border-slate-200 shadow-sm p-4 md:p-6 lg:p-8 pb-28 md:pb-6 lg:pb-8 print:p-0 print:border-none print:shadow-none">
             {children}
           </main>
         </div>
-        <div className="print:hidden">
-          <MobileNavBar />
-        </div>
-        <div className="print:hidden">
-          <WhatsAppButton />
-        </div>
+        {!isLocked && (
+          <div className="print:hidden">
+            <MobileNavBar />
+          </div>
+        )}
+        {!isLocked && (
+          <div className="print:hidden">
+            <WhatsAppButton />
+          </div>
+        )}
       </div>
     </LocationProvider>
   );

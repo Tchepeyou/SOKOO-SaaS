@@ -31,16 +31,32 @@ function SettingsContent() {
 
   const router = useRouter();
 
+  const [isExpiredState, setIsExpiredState] = useState(false);
+
   useEffect(() => {
+    // Check checkout success FIRST
     if (searchParams.get("checkout") === "chariow_success") {
       setUpdateMessage({ type: "success", text: "Félicitations ! Votre paiement a été traité et votre abonnement est actif." });
       // Nettoyer l'URL
       const newUrl = window.location.pathname + "?tab=Abonnement";
       window.history.replaceState({}, "", newUrl);
+      
+      // Update local storage to ensure it doesn't stay locked
+      localStorage.setItem('isTrialExpired', 'false');
+      setIsExpiredState(false);
+      setActiveTab("Abonnement");
+    } else if (searchParams.get("expired") === "true" && localStorage.getItem('isTrialExpired') === 'true') {
+      setActiveTab("Abonnement");
+      setIsExpiredState(true);
     } else if (searchParams.get("tab") === "boutiques") {
       setActiveTab("Mes Boutiques");
+      setIsExpiredState(false);
+    } else {
+      setIsExpiredState(false);
     }
   }, [searchParams]);
+
+  const isExpired = isExpiredState || (searchParams.get("expired") === "true" && typeof window !== 'undefined' && localStorage.getItem('isTrialExpired') === 'true');
 
   useEffect(() => {
     async function fetchProfile() {
@@ -180,22 +196,29 @@ function SettingsContent() {
 
       <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden min-h-[500px]">
         <div className="flex border-b border-slate-100 overflow-x-auto hide-scrollbar">
-          {tabs.map((tab) => (
-            <button 
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`px-6 py-4 text-sm font-medium whitespace-nowrap transition-colors relative ${
-                activeTab === tab 
-                  ? "text-brand-blue" 
-                  : "text-slate-500 hover:text-slate-700"
-              }`}
-            >
-              {tab}
-              {activeTab === tab && (
-                <span className="absolute bottom-0 left-0 w-full h-0.5 bg-brand-blue rounded-t-full" />
-              )}
-            </button>
-          ))}
+          {!isExpired ? (
+            tabs.map((tab) => (
+              <button 
+                key={tab}
+                onClick={() => setActiveTab(tab)}
+                className={`px-6 py-4 text-sm font-medium whitespace-nowrap transition-colors relative ${
+                  activeTab === tab 
+                    ? "text-brand-blue" 
+                    : "text-slate-500 hover:text-slate-700"
+                }`}
+              >
+                {tab}
+                {activeTab === tab && (
+                  <span className="absolute bottom-0 left-0 w-full h-0.5 bg-brand-blue rounded-t-full" />
+                )}
+              </button>
+            ))
+          ) : (
+            <div className="px-6 py-4 text-sm font-medium text-brand-red flex items-center gap-2">
+              <Shield className="w-5 h-5" />
+              Application verrouillée : Abonnement expiré. Veuillez renouveler pour débloquer les autres fonctionnalités.
+            </div>
+          )}
         </div>
 
         <div className="p-6 sm:p-8">

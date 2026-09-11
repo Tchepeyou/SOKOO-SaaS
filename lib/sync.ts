@@ -233,12 +233,16 @@ export async function syncWithSupabase() {
     }
 
     const orgId = profile.organization_id;
+    const isExpired = typeof window !== 'undefined' && localStorage.getItem('isTrialExpired') === 'true';
 
     // --- PUSH (Send local to cloud) ---
     console.log("⬆️ Envoi des données vers Supabase...");
 
-    // 1. Synchroniser les Produits
-    const localProducts = await db.products.toArray();
+    if (isExpired) {
+      console.log("PUSH ignoré car l'abonnement est expiré. Veuillez renouveler votre abonnement.");
+    } else {
+      // 1. Synchroniser les Produits
+      const localProducts = await db.products.toArray();
     if (localProducts.length > 0) {
       const { error: productsError } = await supabase.from('products').upsert(
         localProducts.map(p => ({
@@ -310,19 +314,20 @@ export async function syncWithSupabase() {
     // NOTE: On désactive le push des locations depuis Dexie car les locations 
     // sont mises à jour via les Server Actions (updateUserProfile) et cela 
     // peut écraser les modifications serveur si le state local est obsolète.
-    /*
-    const localLocations = await db.locations.toArray();
-    if (localLocations.length > 0) {
-      const locationsToUpsert = localLocations.map(l => ({
-        id: l.id,
-        name: l.name,
-        address: l.address
-      }));
-      
-      const res = await bulkSaveLocationsToSupabase(locationsToUpsert);
-      if (res?.error) console.error("Erreur de synchronisation (Boutiques):", res.error);
+      /*
+      const localLocations = await db.locations.toArray();
+      if (localLocations.length > 0) {
+        const locationsToUpsert = localLocations.map(l => ({
+          id: l.id,
+          name: l.name,
+          address: l.address
+        }));
+        
+        const res = await bulkSaveLocationsToSupabase(locationsToUpsert);
+        if (res?.error) console.error("Erreur de synchronisation (Boutiques):", res.error);
+      }
+      */
     }
-    */
 
     // --- PULL (Fetch from cloud to local) ---
     // Do this after PUSH to ensure local changes are already in Supabase
