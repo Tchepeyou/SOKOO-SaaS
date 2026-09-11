@@ -1,5 +1,5 @@
 -- Fonction pour vérifier si l'organisation a un essai expiré et aucun abonnement actif
-create or replace function auth.is_organization_expired(org_id uuid)
+create or replace function public.is_organization_expired(org_id uuid)
 returns boolean language sql stable as $$
   select (
     not exists (
@@ -21,7 +21,7 @@ create policy "owner and manager can insert products"
 on products for insert with check (
   organization_id = auth.user_organization_id()
   and auth.user_role() in ('owner', 'manager')
-  and not auth.is_organization_expired(organization_id)
+  and not public.is_organization_expired(organization_id)
 );
 
 create policy "owner and manager can update products"
@@ -29,7 +29,7 @@ on products for update using (
   organization_id = auth.user_organization_id()
   and auth.user_role() in ('owner', 'manager')
 ) with check (
-  not auth.is_organization_expired(organization_id)
+  not public.is_organization_expired(organization_id)
 );
 
 create policy "owner and manager can delete products"
@@ -44,7 +44,7 @@ drop policy if exists "employees create movements in their location" on stock_mo
 create policy "employees create movements in their location"
 on stock_movements for insert with check (
   organization_id = auth.user_organization_id()
-  and not auth.is_organization_expired(organization_id)
+  and not public.is_organization_expired(organization_id)
   and (
     auth.user_role() in ('owner', 'manager')
     or product_id in (
