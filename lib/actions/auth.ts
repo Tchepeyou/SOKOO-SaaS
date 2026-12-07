@@ -27,6 +27,27 @@ export async function loginWithPassword(formData: FormData) {
     return { error: "Numéro de téléphone ou mot de passe incorrect." };
   }
 
+  // Si l'utilisateur est un Super Admin sans boutique cliente, le diriger directement vers /admin
+  const adminClient = createAdminClient();
+  const { data: platformAdmin } = await adminClient
+    .from("platform_admins")
+    .select("id")
+    .eq("id", authData.user.id)
+    .maybeSingle();
+
+  if (platformAdmin) {
+    const { data: existingProfile } = await adminClient
+      .from("profiles")
+      .select("organization_id")
+      .eq("id", authData.user.id)
+      .maybeSingle();
+
+    if (!existingProfile?.organization_id) {
+      revalidatePath("/admin", "layout");
+      redirect("/admin");
+    }
+  }
+
   await ensureProfileAndOrganization(supabase, authData.user.id, formattedPhone);
 
   revalidatePath("/dashboard", "layout");

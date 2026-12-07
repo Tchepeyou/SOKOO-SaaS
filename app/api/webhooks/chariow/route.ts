@@ -1,13 +1,17 @@
 import { NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { chariow } from "@/lib/chariow";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { getPlanPricing, getPlanAmount } from "@/lib/admin/auth";
 
 export async function POST(request: Request) {
   try {
     const rawBody = await request.text();
-    const signature = request.headers.get("x-chariow-signature") || request.headers.get("chariow-signature") || "";
+    const signature =
+      request.headers.get("x-chariow-signature") ||
+      request.headers.get("chariow-signature") ||
+      "";
 
-    // Vérification de la signature HMAC du webhook
     const isValid = chariow.verifyWebhookSignature(rawBody, signature);
     if (!isValid) {
       console.error("[Webhook Chariow] Signature invalide");
@@ -15,83 +19,210 @@ export async function POST(request: Request) {
     }
 
     const event = JSON.parse(rawBody);
-    console.log("[Webhook Chariow] Événement reçu :", event.type || event.event || "custom");
-
-    const eventType = event.type || event.event || "payment.succeeded";
+    const eventType = (event.type || event.event || "").toLowerCase();
     const data = event.data || event.payload || event;
-    const metadata = data.metadata || event.metadata || {};
-    const subId = metadata.subscription_id;
-    const orgId = metadata.organization_id;
-    const planId = metadata.plan_id || metadata.plan || "business";
 
-    // Les types d'événements de succès habituels
+    // Extract metadata from all known Chariow payload shapes (custom_metadata & metadata)
+    const metadata = {
+      ...(event.metadata || {}),
+      ...(event.custom_metadata || {}),
+      ...(data.metadata || {}),
+      ...(data.custom_metadata || {}),
+      ...(data.purchase?.custom_metadata || {}),
+      ...(data.purchase?.metadata || {}),
+      ...(data.sale?.custom_metadata || {}),
+      ...(data.sale?.metadata || {}),
+    };
+
+    const subId: string | undefined = metadata.subscription_id;
+    let orgId: string | undefined = metadata.organization_id;
+    const productId: string | undefined =
+      data.product_id || data.product?.id || data.sale?.product_id || data.purchase?.product_id;
+    const referenceId: string | undefined =
+      data.id || data.sale?.id || data.purchase?.id || event.id;
+    const customerEmail: string | undefined =
+      data.customer?.email || data.email || data.buyer?.email || event.customer?.email;
+
+    const rawPlan =
+      metadata.plan_id ||
+      metadata.plan ||
+      chariow.resolvePlanFromProductId(productId) ||
+      "starter";
+    const planId = String(rawPlan).toLowerCase();
+
+    const supabase = createAdminClient();
+    const pricing = await getPlanPricing(supabase);
+    const computedAmount =
+      Number(data.amount?.value ?? data.amount ?? metadata.expected_amount) ||
+      getPlanAmount(planId, pricing);
+
+    // Fallback: resolve organization_id from customer email if missing from metadata
+    if (!orgId && !subId && customerEmail) {
+      const { data: usersPage } = await supabase.auth.admin.listUsers();
+      const matchedUser = usersPage?.users?.find(
+        (u) => u.email?.toLowerCase() === customerEmail.toLowerCase()
+      );
+      if (matchedUser) {
+        const { data: prof } = await supabase
+          .from("profiles")
+          .select("organization_id")
+          .eq("id", matchedUser.id)
+          .maybeSingle();
+        if (prof?.organization_id) orgId = prof.organization_id;
+      }
+    }
+
     const successEvents = [
       "payment.succeeded",
       "checkout.completed",
       "order.paid",
+      "sale.completed",
+      "successful.sale",
+      "purchase.completed",
       "subscription.created",
       "subscription.renewed",
-      "licence.activated"
+      "licence.activated",
+    ];
+    const cancelEvents = [
+      "payment.failed",
+      "sale.refunded",
+      "order.refunded",
+      "subscription.canceled",
+      "subscription.cancelled",
+      "subscription.expired",
     ];
 
-    if (successEvents.includes(eventType) || event.status === "succeeded" || event.status === "paid") {
-      const supabase = createAdminClient();
-      const endDate = new Date();
-      endDate.setDate(endDate.getDate() + 32); // Abonnement 32 jours par défaut
+    const rawStatus = (data.status || event.status || "").toLowerCase();
+    const isSuccess =
+      successEvents.includes(eventType) ||
+      ["succeeded", "paid", "completed", "approved"].includes(rawStatus);
+    const isCancel =
+      cancelEvents.includes(eventType) ||
+      ["canceled", "cancelled", "refunded", "failed", "expired"].includes(rawStatus);
+
+    if (isSuccess) {
+      const now = new Date();
+      const endDate = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+
+      let activatedOrgId = orgId;
+      let activatedSubId = subId;
 
       if (subId) {
-        // Mise à jour de l'abonnement existant dans Supabase
-        const { error: updateError } = await supabase
+        const { data: updated, error: updateError } = await supabase
           .from("subscriptions")
           .update({
             status: "active",
+            plan: planId,
+            amount: computedAmount,
+            payment_provider: "chariow",
+            mobile_money_reference: referenceId || undefined,
+            paid_at: now.toISOString(),
             current_period_end: endDate.toISOString(),
-            plan: planId
+            updated_at: now.toISOString(),
           })
-          .eq("id", subId);
+          .eq("id", subId)
+          .select("id, organization_id")
+          .maybeSingle();
 
         if (updateError) {
           console.error("[Webhook Chariow] Erreur update subscription par ID:", updateError);
-        } else {
-          console.log(`[Webhook Chariow] Abonnement ${subId} activé avec succès.`);
+        } else if (updated) {
+          activatedOrgId = updated.organization_id;
+          activatedSubId = updated.id;
         }
-      } else if (orgId) {
-        // Si pas de subId explicite, on cherche un abonnement en attente pour cette organisation
-        const { data: existingSub } = await supabase
+      }
+
+      if (!activatedSubId && activatedOrgId) {
+        // Check if there is a pending subscription for this org
+        const { data: pendingSub } = await supabase
           .from("subscriptions")
           .select("id")
-          .eq("organization_id", orgId)
+          .eq("organization_id", activatedOrgId)
+          .in("status", ["pending", "trialing"])
           .order("created_at", { ascending: false })
           .limit(1)
-          .single();
+          .maybeSingle();
 
-        if (existingSub) {
+        if (pendingSub) {
           await supabase
             .from("subscriptions")
             .update({
               status: "active",
+              plan: planId,
+              amount: computedAmount,
+              payment_provider: "chariow",
+              mobile_money_reference: referenceId || undefined,
+              paid_at: now.toISOString(),
               current_period_end: endDate.toISOString(),
-              plan: planId
+              updated_at: now.toISOString(),
             })
-            .eq("id", existingSub.id);
+            .eq("id", pendingSub.id);
+          activatedSubId = pendingSub.id;
         } else {
-          // Création d'un nouvel abonnement actif pour cette organisation
-          await supabase
+          const { data: inserted } = await supabase
             .from("subscriptions")
             .insert({
-              organization_id: orgId,
+              organization_id: activatedOrgId,
               plan: planId,
               status: "active",
-              current_period_end: endDate.toISOString()
-            });
+              amount: computedAmount,
+              payment_provider: "chariow",
+              mobile_money_reference: referenceId || null,
+              paid_at: now.toISOString(),
+              current_period_end: endDate.toISOString(),
+              updated_at: now.toISOString(),
+            })
+            .select("id")
+            .single();
+          activatedSubId = inserted?.id;
         }
-        console.log(`[Webhook Chariow] Abonnement activé pour l'organisation ${orgId}.`);
       }
+
+      // Clean up any other stale pending rows for this organization
+      if (activatedOrgId && activatedSubId) {
+        await supabase
+          .from("subscriptions")
+          .delete()
+          .eq("organization_id", activatedOrgId)
+          .eq("status", "pending")
+          .neq("id", activatedSubId);
+      }
+
+      revalidatePath("/admin", "layout");
+      revalidatePath("/dashboard", "layout");
+      return NextResponse.json({
+        received: true,
+        success: true,
+        subscription_id: activatedSubId || null,
+        organization_id: activatedOrgId || null,
+      });
+    }
+
+    if (isCancel) {
+      const targetStatus =
+        eventType.includes("expired") || rawStatus === "expired" ? "past_due" : "canceled";
+      if (subId) {
+        await supabase
+          .from("subscriptions")
+          .update({ status: targetStatus, updated_at: new Date().toISOString() })
+          .eq("id", subId);
+      } else if (orgId) {
+        await supabase
+          .from("subscriptions")
+          .update({ status: targetStatus, updated_at: new Date().toISOString() })
+          .eq("organization_id", orgId)
+          .eq("status", "active");
+      }
+      revalidatePath("/admin", "layout");
+      revalidatePath("/dashboard", "layout");
     }
 
     return NextResponse.json({ received: true, success: true });
   } catch (error: any) {
     console.error("[Webhook Chariow] Erreur de traitement :", error);
-    return NextResponse.json({ error: error.message || "Erreur interne webhook" }, { status: 500 });
+    return NextResponse.json(
+      { error: error.message || "Erreur interne webhook" },
+      { status: 500 }
+    );
   }
 }

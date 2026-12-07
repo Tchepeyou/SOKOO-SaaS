@@ -11,12 +11,12 @@ export interface ChariowCheckoutRequest {
   name?: string;
   description?: string;
   amount: number;
-  currency?: string; // par défaut XOF / XAF / EUR
+  currency?: string;
   customer: {
     email: string;
     name?: string;
     phone?: string;
-    country_code?: string; // Ex: 'BJ', 'CM', 'CI', 'FR'
+    country_code?: string;
   };
   success_url: string;
   cancel_url: string;
@@ -32,37 +32,51 @@ export class ChariowClient {
     this.baseUrl = baseUrl || CHARIOW_BASE_URL;
   }
 
-  /**
-   * Crée une session de paiement / checkout sur Chariow.
-   */
+  isConfigured(): boolean {
+    return Boolean(this.apiKey && this.apiKey !== "mock" && !this.apiKey.startsWith("mock_"));
+  }
+
+  resolveProductId(planId?: string): string {
+    const key = (planId || "starter").toLowerCase();
+    if (key === "business") return process.env.CHARIOW_PRODUCT_BUSINESS || "prd_2s2s06kt";
+    if (key === "enterprise") return process.env.CHARIOW_PRODUCT_ENTERPRISE || "prd_beb34ymj";
+    return process.env.CHARIOW_PRODUCT_STARTER || "prd_65xtc00f";
+  }
+
+  resolvePlanFromProductId(productId?: string | null): string | null {
+    if (!productId) return null;
+    const starterId = process.env.CHARIOW_PRODUCT_STARTER || "prd_65xtc00f";
+    const businessId = process.env.CHARIOW_PRODUCT_BUSINESS || "prd_2s2s06kt";
+    const enterpriseId = process.env.CHARIOW_PRODUCT_ENTERPRISE || "prd_beb34ymj";
+
+    if (productId === enterpriseId) return "enterprise";
+    if (productId === businessId) return "business";
+    if (productId === starterId) return "starter";
+    return null;
+  }
+
   async createCheckout(params: ChariowCheckoutRequest): Promise<{ url?: string; id?: string; error?: string }> {
-    // Si pas de clé API ou clé de test/sandbox non configurée, simulation en mode dev
-    if (!this.apiKey || this.apiKey === "mock" || this.apiKey.startsWith("mock_")) {
-      console.warn("[Chariow SDK] Clé API non configurée ou mode mock. Utilisation d'une simulation de checkout Chariow.");
-      const separator = params.success_url.includes('?') ? '&' : '?';
+    if (!this.isConfigured()) {
       return {
-        url: `${params.success_url}${separator}checkout=chariow_success&plan=${params.plan_id || 'custom'}&sub_id=${params.metadata?.subscription_id || 'mock_sub'}`,
-        id: "mock_chariow_" + Date.now(),
+        error: "La passerelle de paiement Chariow n'est pas configurée (CHARIOW_API_KEY manquante).",
       };
     }
 
     try {
-      // Découpage du nom en first_name et last_name (requis par Chariow)
       const fullName = (params.customer.name || "Client Sokoo").trim();
       const nameParts = fullName.split(" ");
       const firstName = nameParts[0] || "Client";
       const lastName = nameParts.slice(1).join(" ") || "Sokoo";
 
-      // Nettoyage et préparation du téléphone
-      let phoneObj: any = {
-        number: "97000000",
-        country_code: "BJ"
+      let phoneObj: { number: string; country_code: string } = {
+        number: "0197000000",
+        country_code: "BJ",
       };
-      
+
       if (params.customer.phone) {
-        let phoneNum = params.customer.phone.replace(/[^0-9]/g, ""); // Ne garder que les chiffres
+        let phoneNum = params.customer.phone.replace(/[^0-9]/g, "");
         let determinedCountryCode = params.customer.country_code || "BJ";
-        
+
         if (phoneNum.startsWith("229") && phoneNum.length > 8) {
           phoneNum = phoneNum.substring(3);
           determinedCountryCode = "BJ";
@@ -75,90 +89,86 @@ export class ChariowClient {
 
         phoneObj = {
           number: phoneNum,
-          country_code: determinedCountryCode
+          country_code: determinedCountryCode,
         };
       }
 
-      // Détermination du produit Chariow (via env ou par défaut sur un produit actif)
-      let productId = params.product_id;
-      if (!productId) {
-        if (params.plan_id === "business") productId = "prd_2s2s06kt";
-        else if (params.plan_id === "enterprise") productId = "prd_beb34ymj";
-        else productId = "prd_65xtc00f";
-      }
+      const productId = params.product_id || this.resolveProductId(params.plan_id);
 
-      const payload: any = {
+      const payload: Record<string, any> = {
         product_id: productId,
         email: params.customer.email,
         first_name: firstName,
         last_name: lastName,
-        redirect_url: params.success_url, // Chariow utilise redirect_url au lieu de success_url/cancel_url
-        payment_currency: params.currency || "XAF",
+        redirect_url: params.success_url,
+        payment_currency: params.currency || "XOF",
         custom_metadata: {
           ...params.metadata,
           plan_id: params.plan_id,
           expected_amount: params.amount,
-          cancel_url: params.cancel_url
-        }
+          cancel_url: params.cancel_url,
+        },
+        phone: phoneObj,
       };
-
-      if (phoneObj) {
-        payload.phone = phoneObj;
-      }
-
-      console.log("[Chariow SDK] Envoi requête checkout Chariow:", JSON.stringify(payload));
 
       let response = await fetch(`${this.baseUrl}/checkout`, {
         method: "POST",
         headers: {
-          "Authorization": `Bearer ${this.apiKey}`,
+          Authorization: `Bearer ${this.apiKey}`,
           "Content-Type": "application/json",
-          "Accept": "application/json",
+          Accept: "application/json",
         },
         body: JSON.stringify(payload),
       });
 
       let data = await response.json();
 
-      // Si le numéro de téléphone du client est rejeté par la validation stricte de Chariow (ex: faux numéro de test)
-      // On réessaie automatiquement avec un numéro de secours valide pour ne pas bloquer l'accès à la page de paiement.
       const errorMsg = data.message || (data.errors ? JSON.stringify(data.errors) : null) || data.error;
-      if (!response.ok && errorMsg && typeof errorMsg === 'string' && errorMsg.includes("Invalid phone number")) {
-        console.warn("[Chariow SDK] Numéro invalide détecté, nouvel essai avec le numéro de secours...");
+      if (!response.ok && errorMsg && typeof errorMsg === "string" && errorMsg.includes("Invalid phone number")) {
         payload.phone = { number: "0197000000", country_code: "BJ" };
-        
         response = await fetch(`${this.baseUrl}/checkout`, {
           method: "POST",
           headers: {
-            "Authorization": `Bearer ${this.apiKey}`,
+            Authorization: `Bearer ${this.apiKey}`,
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            Accept: "application/json",
           },
           body: JSON.stringify(payload),
         });
-        
         data = await response.json();
       }
 
       if (!response.ok) {
         console.error("[Chariow API Error]", response.status, data);
-        const finalErrorMsg = data.message || (data.errors ? JSON.stringify(data.errors) : null) || data.error || "Erreur lors de la communication avec Chariow";
+        const finalErrorMsg =
+          data.message ||
+          (data.errors ? JSON.stringify(data.errors) : null) ||
+          data.error ||
+          "Erreur lors de la communication avec Chariow";
         return { error: finalErrorMsg };
       }
 
-      // Extraction propre de l'URL de paiement selon le format réel Chariow : data.data.payment.checkout_url
-      const url = data.data?.payment?.checkout_url || data.payment?.checkout_url || data.data?.checkout_url || data.data?.url || data.url || data.checkout_url;
+      const url =
+        data.data?.payment?.checkout_url ||
+        data.payment?.checkout_url ||
+        data.data?.checkout_url ||
+        data.data?.url ||
+        data.url ||
+        data.checkout_url;
+
       if (!url) {
         console.error("[Chariow SDK] URL introuvable dans la réponse:", data);
         return { error: "URL de paiement non retournée par Chariow" };
       }
 
-      const purchaseId = data.data?.purchase?.id || data.purchase?.id || data.data?.id || data.id;
+      const purchaseId =
+        data.data?.purchase?.id ||
+        data.purchase?.id ||
+        data.data?.sale?.id ||
+        data.data?.id ||
+        data.id;
 
-      return {
-        url,
-        id: purchaseId,
-      };
+      return { url, id: purchaseId };
     } catch (error: any) {
       console.error("[Chariow SDK Error]", error);
       return { error: error.message || "Erreur de connexion à l'API Chariow" };
@@ -166,22 +176,60 @@ export class ChariowClient {
   }
 
   /**
-   * Vérifie la signature HMAC d'un webhook Chariow pour garantir la sécurité et l'intégrité des notifications.
+   * Interroge l'API Chariow pour vérifier le statut réel d'une transaction / vente.
+   */
+  async verifyTransaction(referenceId: string): Promise<{ paid: boolean; status?: string; raw?: any }> {
+    if (!this.isConfigured() || !referenceId) {
+      return { paid: false };
+    }
+    try {
+      const endpoints = [`${this.baseUrl}/sales/${referenceId}`, `${this.baseUrl}/purchases/${referenceId}`];
+      for (const endpoint of endpoints) {
+        const res = await fetch(endpoint, {
+          headers: {
+            Authorization: `Bearer ${this.apiKey}`,
+            Accept: "application/json",
+          },
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const status = (
+            data.data?.status ||
+            data.data?.payment?.status ||
+            data.status ||
+            ""
+          ).toLowerCase();
+          const paid = ["completed", "paid", "succeeded", "approved", "active"].includes(status);
+          return { paid, status, raw: data };
+        }
+      }
+    } catch (e) {
+      console.error("[Chariow verifyTransaction] Error:", e);
+    }
+    return { paid: false };
+  }
+
+  /**
+   * Vérifie la signature HMAC SHA-256 d'un webhook Chariow.
    */
   verifyWebhookSignature(payload: string, signature: string, secret?: string): boolean {
     const webhookSecret = secret || process.env.CHARIOW_WEBHOOK_SECRET;
     if (!webhookSecret || webhookSecret === "chariow_wh_secret_placeholder") {
-      console.warn("[Chariow Webhook] CHARIOW_WEBHOOK_SECRET non défini ou placeholder, vérification ignorée en mode dev/test.");
-      return true;
+      return process.env.NODE_ENV !== "production";
     }
+    if (!signature) return false;
 
     try {
       const crypto = require("crypto");
-      const hmac = crypto.createHmac("sha256", webhookSecret);
-      const computedSignature = hmac.update(payload).digest("hex");
-      return crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(computedSignature));
+      const normalizedSig = signature.replace(/^sha256=/i, "").trim();
+      const computedHex = crypto.createHmac("sha256", webhookSecret).update(payload).digest("hex");
+      const a = Buffer.from(normalizedSig);
+      const b = Buffer.from(computedHex);
+      if (a.length !== b.length) return false;
+      return crypto.timingSafeEqual(a, b);
     } catch (e) {
-      console.error("[Chariow Webhook] Erreur lors de la vérification de signature", e);
+      console.error("[Chariow Webhook] Erreur vérification signature", e);
       return false;
     }
   }

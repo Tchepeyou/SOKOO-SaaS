@@ -1,68 +1,112 @@
 "use server";
 
-import { createAdminClient } from "@/lib/supabase/admin";
+import { revalidatePath } from "next/cache";
+import { requirePlatformAdmin } from "@/lib/admin/auth";
 
 export async function deleteClient(userId: string, orgId?: string) {
-  const supabase = createAdminClient();
-  
+  const { user, adminClient: supabase } = await requirePlatformAdmin();
+
+  if (userId === user.id) {
+    return { success: false, error: "Vous ne pouvez pas supprimer votre propre compte administrateur." };
+  }
+
+  // Prevent deleting another platform admin
+  const { data: targetAdmin } = await supabase
+    .from("platform_admins")
+    .select("id")
+    .eq("id", userId)
+    .maybeSingle();
+
+  if (targetAdmin) {
+    return {
+      success: false,
+      error: "Impossible de supprimer un Super Administrateur depuis la liste clients. Retirez d'abord ses privilèges dans Paramètres.",
+    };
+  }
+
   if (orgId) {
-    // 1. Delete stock_movements (depends on products and organizations)
+    // Delete all dependent resources cleanly
+    const { data: tickets } = await supabase
+      .from("support_tickets")
+      .select("id")
+      .eq("organization_id", orgId);
+
+    if (tickets && tickets.length > 0) {
+      const ticketIds = tickets.map((t: any) => t.id);
+      await supabase.from("ticket_messages").delete().in("ticket_id", ticketIds);
+      await supabase.from("support_tickets").delete().eq("organization_id", orgId);
+    }
+
+    await supabase.from("alerts").delete().eq("organization_id", orgId);
+    await supabase.from("invites").delete().eq("organization_id", orgId);
     await supabase.from("stock_movements").delete().eq("organization_id", orgId);
-    
-    // 2. Delete sales (depends on organizations)
     await supabase.from("sales").delete().eq("organization_id", orgId);
-    
-    // 3. Delete products (depends on organizations)
     await supabase.from("products").delete().eq("organization_id", orgId);
-    
-    // 4. Delete subscriptions (depends on organizations)
     await supabase.from("subscriptions").delete().eq("organization_id", orgId);
-    
-    // 5. Fetch all users belonging to this organization
-    const { data: orgProfiles } = await supabase.from("profiles").select("id").eq("organization_id", orgId);
-    
-    // Delete them from profiles to release the FK to organizations
+
+    // Fetch non-admin users belonging to this org
+    const { data: orgProfiles } = await supabase
+      .from("profiles")
+      .select("id")
+      .eq("organization_id", orgId);
+
     await supabase.from("profiles").delete().eq("organization_id", orgId);
-    
-    // 6. Finally delete the organization
+    await supabase.from("locations").delete().eq("organization_id", orgId);
+
     const { error: orgError } = await supabase.from("organizations").delete().eq("id", orgId);
     if (orgError) {
       console.error("Error deleting organization:", orgError);
       return { success: false, error: orgError.message };
     }
-    
-    // 7. Delete all users from auth
+
     if (orgProfiles) {
       for (const p of orgProfiles) {
-        await supabase.auth.admin.deleteUser(p.id);
+        if (p.id === user.id) continue;
+        const { data: isAdm } = await supabase
+          .from("platform_admins")
+          .select("id")
+          .eq("id", p.id)
+          .maybeSingle();
+        if (!isAdm) {
+          await supabase.auth.admin.deleteUser(p.id);
+        }
       }
     }
+
+    revalidatePath("/admin", "layout");
     return { success: true };
   }
-  
-  // If no orgId, just delete the single user
+
+  await supabase.from("profiles").delete().eq("id", userId);
   const { error } = await supabase.auth.admin.deleteUser(userId);
   if (error) {
     console.error("Error deleting user:", error);
     return { success: false, error: error.message };
   }
-  
+
+  revalidatePath("/admin", "layout");
   return { success: true };
 }
 
 export async function toggleClientStatus(userId: string, currentStatus: string) {
-  const supabase = createAdminClient();
-  
-  // As a workaround if there's no status column, we can update the role to 'blocked'
-  // Or just update the profile if a status column exists. Let's try updating a 'role' to 'blocked'.
+  const { user, adminClient: supabase } = await requirePlatformAdmin();
+
+  if (userId === user.id) {
+    return { success: false, error: "Vous ne pouvez pas bloquer votre propre compte." };
+  }
+
   const newRole = currentStatus === "blocked" ? "owner" : "blocked";
-  
-  const { error } = await supabase.from("profiles").update({ role: newRole }).eq("id", userId);
-  
+
+  const { error } = await supabase
+    .from("profiles")
+    .update({ role: newRole })
+    .eq("id", userId);
+
   if (error) {
     console.error("Error toggling user status:", error);
     return { success: false, error: error.message };
   }
-  
-  return { success: true };
+
+  revalidatePath("/admin", "layout");
+  return { success: true, newRole };
 }

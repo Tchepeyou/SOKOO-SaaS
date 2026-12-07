@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Store, CreditCard, BellRing, Shield, Check, Smartphone, Mail, Key, Plus, MapPin, Package, Edit, Trash2, MessageCircle, ArrowRight, X, ChevronDown, User } from "lucide-react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { updateUserProfile } from "@/lib/actions/profile";
-import { createSubscriptionPayment } from "@/lib/actions/billing";
+import { createSubscriptionPayment, verifyChariowSubscriptionReturn } from "@/lib/actions/billing";
 import { createClient } from "@/lib/supabase/client";
 import SupportTickets from "@/components/dashboard/SupportTickets";
 import { useLocation } from "@/lib/contexts/LocationContext";
@@ -34,17 +34,23 @@ function SettingsContent() {
   const [isExpiredState, setIsExpiredState] = useState(false);
 
   useEffect(() => {
-    // Check checkout success FIRST
+    // Check checkout return and verify payment status server-side
     if (searchParams.get("checkout") === "chariow_success") {
-      setUpdateMessage({ type: "success", text: "Félicitations ! Votre paiement a été traité et votre abonnement est actif." });
-      // Nettoyer l'URL
+      const subId = searchParams.get("sub_id") || "";
+      setActiveTab("Abonnement");
       const newUrl = window.location.pathname + "?tab=Abonnement";
       window.history.replaceState({}, "", newUrl);
-      
-      // Update local storage to ensure it doesn't stay locked
-      localStorage.setItem('isTrialExpired', 'false');
-      setIsExpiredState(false);
-      setActiveTab("Abonnement");
+
+      verifyChariowSubscriptionReturn(subId).then((res) => {
+        if (res?.active) {
+          setUpdateMessage({ type: "success", text: "Félicitations ! Votre paiement a été confirmé et votre abonnement est désormais actif." });
+          localStorage.setItem('isTrialExpired', 'false');
+          setIsExpiredState(false);
+          router.refresh();
+        } else {
+          setUpdateMessage({ type: "success", text: "Votre paiement est en cours de confirmation. Votre abonnement s'activera automatiquement dès validation." });
+        }
+      });
     } else if (searchParams.get("expired") === "true" && localStorage.getItem('isTrialExpired') === 'true') {
       setActiveTab("Abonnement");
       setIsExpiredState(true);
@@ -54,7 +60,7 @@ function SettingsContent() {
     } else {
       setIsExpiredState(false);
     }
-  }, [searchParams]);
+  }, [searchParams, router]);
 
   const isExpired = isExpiredState || (searchParams.get("expired") === "true" && typeof window !== 'undefined' && localStorage.getItem('isTrialExpired') === 'true');
 

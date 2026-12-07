@@ -20,6 +20,7 @@ export default function DashboardLayout({
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isAuthorized, setIsAuthorized] = useState<boolean | null>(null);
   const [isLocked, setIsLocked] = useState(false);
+  const [isBlocked, setIsBlocked] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
 
@@ -90,30 +91,40 @@ export default function DashboardLayout({
                 organizations (
                   created_at,
                   subscriptions (
-                    status
+                    status,
+                    current_period_end
                   )
                 )
               `)
               .eq('id', userId)
               .single();
 
-            console.log("PROFILE DATA:", JSON.stringify(profile));
             if (profile) {
+              if (profile.role === 'blocked') {
+                setIsBlocked(true);
+                setIsAuthorized(true);
+                return;
+              }
               if (!role) role = profile.role;
               const org: any = profile.organizations;
               if (org) {
-                const hasActiveSub = org.subscriptions && Array.isArray(org.subscriptions) && org.subscriptions.some((s: any) => s.status === 'active');
-                console.log("hasActiveSub:", hasActiveSub);
+                const nowMs = Date.now();
+                const hasActiveSub =
+                  org.subscriptions &&
+                  Array.isArray(org.subscriptions) &&
+                  org.subscriptions.some(
+                    (s: any) =>
+                      s.status === 'active' &&
+                      (!s.current_period_end || new Date(s.current_period_end).getTime() > nowMs)
+                  );
                 if (hasActiveSub) {
                    isTrialExpired = false;
                    localStorage.setItem('isTrialExpired', 'false');
                 } else {
                   let trialEndsAt = org.trial_ends_at ? new Date(org.trial_ends_at) : new Date(new Date(org.created_at).getTime() + 14 * 24 * 60 * 60 * 1000);
-                  console.log("trialEndsAt:", trialEndsAt, "now:", new Date());
-                  if (trialEndsAt.getTime() < new Date().getTime()) {
+                  if (trialEndsAt.getTime() < nowMs) {
                     isTrialExpired = true;
                     localStorage.setItem('isTrialExpired', 'true');
-                    console.log("IS TRIAL EXPIRED SET TO TRUE!");
                   } else {
                     isTrialExpired = false;
                     localStorage.setItem('isTrialExpired', 'false');
@@ -181,6 +192,33 @@ export default function DashboardLayout({
     return (
       <div className="flex h-screen items-center justify-center bg-brand-light dark:bg-slate-950">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-brand-dark"></div>
+      </div>
+    );
+  }
+
+  if (isBlocked) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-slate-50 p-6">
+        <div className="max-w-md w-full bg-white rounded-3xl shadow-sm border border-slate-200 p-8 text-center space-y-4">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-red-50 text-red-600 flex items-center justify-center font-bold text-2xl">
+            !
+          </div>
+          <h2 className="text-xl font-bold text-slate-900">Compte suspendu</h2>
+          <p className="text-sm text-slate-500">
+            Votre accès à la plateforme Sokoo a été temporairement suspendu par l&apos;administrateur. Veuillez contacter le support technique pour plus d&apos;informations.
+          </p>
+          <button
+            type="button"
+            onClick={async () => {
+              const supabase = createClient();
+              await supabase.auth.signOut();
+              router.push("/login");
+            }}
+            className="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-sm font-semibold transition-colors"
+          >
+            Se déconnecter
+          </button>
+        </div>
       </div>
     );
   }
