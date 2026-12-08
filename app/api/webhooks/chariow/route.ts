@@ -12,15 +12,30 @@ export async function POST(request: Request) {
       request.headers.get("chariow-signature") ||
       "";
 
-    const isValid = chariow.verifyWebhookSignature(rawBody, signature);
-    if (!isValid) {
-      console.error("[Webhook Chariow] Signature invalide");
-      return NextResponse.json({ error: "Signature webhook invalide" }, { status: 401 });
-    }
+    const hasRealWebhookSecret = Boolean(
+      process.env.CHARIOW_WEBHOOK_SECRET &&
+        process.env.CHARIOW_WEBHOOK_SECRET !== "chariow_wh_secret_placeholder"
+    );
 
     const event = JSON.parse(rawBody);
     const eventType = (event.type || event.event || "").toLowerCase();
     const data = event.data || event.payload || event;
+
+    if (hasRealWebhookSecret) {
+      const isValid = chariow.verifyWebhookSignature(rawBody, signature);
+      if (!isValid) {
+        console.error("[Webhook Chariow] Signature invalide");
+        return NextResponse.json({ error: "Signature webhook invalide" }, { status: 401 });
+      }
+    } else if (process.env.NODE_ENV === "production") {
+      // Fallback sécurisé : vérifier la transaction directement auprès de l'API Chariow
+      const refToCheck = data.id || data.sale?.id || data.purchase?.id || event.id;
+      const verified = refToCheck ? await chariow.verifyTransaction(String(refToCheck)) : { paid: false };
+      if (!verified.paid) {
+        console.error("[Webhook Chariow] Transaction non vérifiée auprès de l'API Chariow et secret webhook non configuré.");
+        return NextResponse.json({ error: "Webhook non vérifié" }, { status: 401 });
+      }
+    }
 
     // Extract metadata from all known Chariow payload shapes (custom_metadata & metadata)
     const metadata = {
