@@ -7,9 +7,6 @@ import {
   TrendingUp,
   ArchiveX,
   ArrowRight,
-  ShoppingCart,
-  BarChart3,
-  Plus,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
@@ -116,40 +113,13 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-7">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mt-1">
-        <div>
-          <h2 className="text-3xl sm:text-4xl font-semibold text-slate-900 flex items-center gap-2 tracking-tight">
-            {greeting} <span className="text-2xl">{emoji}</span>
-          </h2>
-          <p className="text-sm text-slate-500 mt-1.5">
-            Voici l&apos;état de votre activité aujourd&apos;hui — fonctionne en ligne comme hors ligne.
-          </p>
-        </div>
-
-        {/* Clean Quick Actions */}
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href="/dashboard/pos"
-            className="inline-flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl shadow-sm transition-colors"
-          >
-            <ShoppingCart className="w-4 h-4" />
-            Nouvelle vente
-          </Link>
-          <Link
-            href="/dashboard/products"
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-semibold rounded-xl shadow-sm transition-colors"
-          >
-            <Plus className="w-4 h-4" />
-            Produit
-          </Link>
-          <Link
-            href="/dashboard/reports"
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-blue-50 hover:bg-blue-100 text-brand-blue text-sm font-semibold rounded-xl transition-colors"
-          >
-            <BarChart3 className="w-4 h-4" />
-            Analyses
-          </Link>
-        </div>
+      <div className="mt-1">
+        <h2 className="text-3xl sm:text-4xl font-semibold text-slate-900 flex items-center gap-2 tracking-tight">
+          {greeting} <span className="text-2xl">{emoji}</span>
+        </h2>
+        <p className="text-sm text-slate-500 mt-1.5">
+          Voici l&apos;état de votre activité aujourd&apos;hui — fonctionne en ligne comme hors ligne.
+        </p>
       </div>
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
