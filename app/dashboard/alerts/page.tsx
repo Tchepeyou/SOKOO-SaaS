@@ -2,7 +2,8 @@
 
 import { AlertTriangle, CheckCircle2, PackagePlus, X } from "lucide-react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { db, Product } from "@/lib/db";
+import { db, Product, computeStockStatus } from "@/lib/db";
+import { getCachedUserDisplayName } from "@/lib/sync";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -43,29 +44,32 @@ export default function AlertsPage() {
     if (isNaN(quantity) || quantity <= 0) return;
 
     const newStock = restockProduct.stock + quantity;
-    const newStatus = newStock > 5 ? "En stock" : (newStock > 0 ? "Stock Faible" : "Rupture");
+    const newStatus = computeStockStatus(newStock);
 
     try {
       await db.transaction('rw', db.products, db.movements, async () => {
-        // Update product
         await db.products.update(restockProduct.id!, {
           stock: newStock,
-          status: newStatus
+          status: newStatus,
+          syncStatus: "pending",
         });
 
-        // Add movement
         await db.movements.add({
+          id: crypto.randomUUID(),
           productId: restockProduct.id!,
           productName: restockProduct.name,
           type: "in",
           quantity: quantity,
+          motif: "Réapprovisionnement (Alerte)",
           date: new Date().toISOString(),
           timestamp: Date.now(),
-          user: "Moi (Gérant)", // Fallback user name
-          locationId: activeLocationId || undefined
+          user: getCachedUserDisplayName(),
+          locationId: activeLocationId || undefined,
+          syncStatus: "pending",
         });
       });
 
+      toast.success(`Stock mis à jour : +${quantity} unités pour ${restockProduct.name}`);
       setRestockProduct(null);
     } catch (error) {
       console.error("Erreur lors du réapprovisionnement", error);

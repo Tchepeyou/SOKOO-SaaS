@@ -1,169 +1,232 @@
-import { db, Product, Movement, Location, TeamMember, Sale } from "./db";
+import { db, Product, Movement, Location, TeamMember, Sale, computeStockStatus } from "./db";
 import { createClient } from "@/lib/supabase/client";
-import { bulkSaveLocationsToSupabase } from "@/lib/actions/locations";
+import { markSyncSuccessTimestamp, saveOfflineSession, getOfflineSession } from "./offline";
 
-// Initialize Supabase client
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const supabase = createClient();
 
 export let isSyncingBackground = false;
-let syncTimeout: NodeJS.Timeout | null = null;
+let syncTimeout: ReturnType<typeof setTimeout> | null = null;
+
+export interface SyncResult {
+  success: boolean;
+  needsReauth?: boolean;
+  offline?: boolean;
+  pushedCount?: number;
+  error?: string;
+}
+
+const CHUNK_SIZE = 100;
+
+function chunkArray<T>(arr: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) {
+    chunks.push(arr.slice(i, i + size));
+  }
+  return chunks;
+}
+
+export async function getPendingSyncCount(): Promise<number> {
+  try {
+    const [pCount, mCount, sCount, dCount] = await Promise.all([
+      db.products.filter((p) => p.syncStatus === "pending").count(),
+      db.movements.filter((m) => m.syncStatus === "pending").count(),
+      db.sales.filter((s) => s.syncStatus === "pending").count(),
+      db.pendingDeletes.count(),
+    ]);
+    return pCount + mCount + sCount + dCount;
+  } catch {
+    return 0;
+  }
+}
 
 export function triggerAutoSync() {
-  // Ignore modifications that are made by the sync process itself to avoid infinite loops
   if (isSyncingBackground) return;
-  
+  if (typeof navigator !== "undefined" && !navigator.onLine) return;
+
   if (syncTimeout) clearTimeout(syncTimeout);
   syncTimeout = setTimeout(() => {
-    syncWithSupabase().catch(e => console.error("Auto-sync failed:", e));
-  }, 3000);
+    syncWithSupabase().catch((e) => console.error("Auto-sync failed:", e));
+  }, 2500);
 }
 
 export async function pullFromSupabase(orgId: string) {
   try {
     isSyncingBackground = true;
-    console.log("⬇️ Récupération des données depuis Supabase...");
 
-    // 1. Pull Products
+    // Preserve any locally pending mutations so a pull NEVER overwrites unsynced offline work
+    const [existingProducts, pendingMovements, pendingSales, pendingDeletes] = await Promise.all([
+      db.products.toArray(),
+      db.movements.filter((m) => m.syncStatus === "pending").toArray(),
+      db.sales.filter((s) => s.syncStatus === "pending").toArray(),
+      db.pendingDeletes.toArray(),
+    ]);
+
+    const pendingProductMap = new Map(
+      existingProducts.filter((p) => p.syncStatus === "pending").map((p) => [p.id, p])
+    );
+    const existingProductMap = new Map(existingProducts.map((p) => [p.id, p]));
+    const deletedProductIds = new Set(
+      pendingDeletes.filter((d) => d.table === "products").map((d) => d.recordId)
+    );
+    const pendingMovementIds = new Set(pendingMovements.map((m) => m.id));
+    const pendingSaleIds = new Set(pendingSales.map((s) => s.id));
+
+    // 1. Pull Products (including purchase_price, barcode, image_url!)
     const { data: productsData } = await supabase
-      .from('products')
-      .select('*')
-      .eq('organization_id', orgId);
-    
+      .from("products")
+      .select("*")
+      .eq("organization_id", orgId);
+
     if (productsData) {
-      const existingProducts = await db.products.toArray();
-      const productsToPut: Product[] = productsData.map(p => {
-        const existing = existingProducts.find(ep => ep.id === p.id);
-        return {
+      const productsToPut: Product[] = [];
+      for (const p of productsData) {
+        if (deletedProductIds.has(p.id)) continue;
+        if (pendingProductMap.has(p.id)) continue; // Keep local unsynced version
+
+        const existing = existingProductMap.get(p.id);
+        productsToPut.push({
           id: p.id,
           name: p.name,
           category: p.category || "Général",
-          stock: 0,
+          stock: existing?.stock ?? 0,
           price: p.unit_price || 0,
-          purchasePrice: existing?.purchasePrice || undefined, // Preserve local purchasePrice
-          barcode: existing?.barcode || undefined, // Preserve local barcode
-          imageUrl: existing?.imageUrl || undefined, // Preserve local imageUrl
-          status: p.is_active ? "En stock" : "Suspendu",
+          purchasePrice:
+            p.purchase_price !== null && p.purchase_price !== undefined
+              ? Number(p.purchase_price)
+              : existing?.purchasePrice,
+          barcode: p.barcode ?? existing?.barcode ?? undefined,
+          imageUrl: p.image_url ?? existing?.imageUrl ?? undefined,
+          status: p.is_active === false ? "Suspendu" : "En stock",
           locationId: p.location_id || "",
-          createdAt: new Date(p.created_at).getTime()
-        };
-      });
-      
-      const { data: stockData, error: stockErr } = await supabase
-        .from('current_stock')
-        .select('product_id, quantity_on_hand')
-        .eq('organization_id', orgId);
-      
-      if (stockErr) console.error("STOCK ERR:", stockErr);
-        
+          createdAt: new Date(p.created_at).getTime(),
+          syncStatus: "synced",
+        });
+      }
+
+      const { data: stockData } = await supabase
+        .from("current_stock")
+        .select("product_id, quantity_on_hand")
+        .eq("organization_id", orgId);
+
       if (stockData) {
-        stockData.forEach(s => {
-          const prod = productsToPut.find(p => p.id === s.product_id);
-          if (prod) {
-            prod.stock = s.quantity_on_hand;
-            prod.status = prod.stock > 5 ? "En stock" : (prod.stock > 0 ? "Stock Faible" : "Rupture");
+        stockData.forEach((s: any) => {
+          const prod = productsToPut.find((p) => p.id === s.product_id);
+          if (prod && prod.status !== "Suspendu") {
+            prod.stock = Number(s.quantity_on_hand) || 0;
+            prod.status = computeStockStatus(prod.stock);
           }
         });
       }
-      
-      await db.products.bulkPut(productsToPut);
+
+      if (productsToPut.length > 0) {
+        await db.products.bulkPut(productsToPut);
+      }
     }
 
     // 2. Pull Movements
-    const { data: movementsData, error: movErr } = await supabase
-      .from('stock_movements')
-      .select('*, products(name, location_id)')
-      .eq('organization_id', orgId);
-      
-    if (movErr) console.error("MOV ERR:", movErr);
+    const { data: movementsData } = await supabase
+      .from("stock_movements")
+      .select("*, products(name, location_id)")
+      .eq("organization_id", orgId);
 
     if (movementsData) {
-      const movementsToPut: Movement[] = movementsData.map(m => ({
-        id: m.client_generated_id || m.id,
-        productId: m.product_id,
-        productName: m.products?.name || "Produit inconnu",
-        type: m.type as "in" | "out",
-        quantity: m.quantity,
-        motif: m.note,
-        date: m.created_at,
-        timestamp: new Date(m.created_at).getTime(),
-        user: m.created_by,
-        locationId: m.products?.location_id || m.location_id || ""
-      }));
-      await db.movements.bulkPut(movementsToPut);
+      const movementsToPut: Movement[] = movementsData
+        .filter((m: any) => !pendingMovementIds.has(m.client_generated_id || m.id))
+        .map((m: any) => ({
+          id: m.client_generated_id || m.id,
+          productId: m.product_id,
+          productName: m.products?.name || "Produit",
+          type: m.type as "in" | "out",
+          quantity: m.quantity,
+          motif: m.note,
+          date: m.created_at,
+          timestamp: new Date(m.created_at).getTime(),
+          user: m.created_by || "Utilisateur",
+          locationId: m.location_id || m.products?.location_id || "",
+          syncStatus: "synced" as const,
+        }));
+      if (movementsToPut.length > 0) {
+        await db.movements.bulkPut(movementsToPut);
+      }
     }
 
     // 3. Pull Sales
     const { data: salesData } = await supabase
-      .from('sales')
-      .select('*')
-      .eq('organization_id', orgId);
+      .from("sales")
+      .select("*")
+      .eq("organization_id", orgId);
 
     if (salesData) {
-      const salesToPut: Sale[] = salesData.map(s => ({
-        id: s.client_generated_id || s.id,
-        items: s.items || [],
-        subtotal: s.subtotal,
-        discount: s.discount,
-        total: s.total,
-        date: s.created_at,
-        timestamp: new Date(s.created_at).getTime(),
-        user: s.created_by,
-        locationId: s.location_id || "",
-        paymentMethod: s.payment_method
-      }));
-      await db.sales.bulkPut(salesToPut);
+      const salesToPut: Sale[] = salesData
+        .filter((s: any) => !pendingSaleIds.has(s.client_generated_id || s.id))
+        .map((s: any) => ({
+          id: s.client_generated_id || s.id,
+          items: s.items || [],
+          subtotal: Number(s.subtotal) || 0,
+          discount: Number(s.discount) || 0,
+          total: Number(s.total) || 0,
+          date: s.created_at,
+          timestamp: new Date(s.created_at).getTime(),
+          user: s.created_by || "Utilisateur",
+          locationId: s.location_id || "",
+          paymentMethod: s.payment_method || "Espèces",
+          syncStatus: "synced" as const,
+        }));
+      if (salesToPut.length > 0) {
+        await db.sales.bulkPut(salesToPut);
+      }
     }
 
     // 4. Pull Locations
     const { data: locationsData } = await supabase
-      .from('locations')
-      .select('*')
-      .eq('organization_id', orgId);
+      .from("locations")
+      .select("*")
+      .eq("organization_id", orgId);
 
     if (locationsData) {
       const existingLocs = await db.locations.toArray();
-      const locationsToPut: Location[] = locationsData.map(l => {
-        const existing = existingLocs.find(el => el.id === l.id);
+      const locationsToPut: Location[] = locationsData.map((l: any) => {
+        const existing = existingLocs.find((el) => el.id === l.id);
         return {
           id: l.id,
           name: l.name,
           address: l.address || "",
           isMain: existing ? existing.isMain : false,
-          createdAt: new Date(l.created_at).getTime()
+          createdAt: new Date(l.created_at).getTime(),
         };
       });
-      
-      // Ensure at least one location is main
-      if (locationsToPut.length > 0 && !locationsToPut.some(l => l.isMain)) {
-        // Sort by created_at to make the oldest one the main one consistently
+
+      if (locationsToPut.length > 0 && !locationsToPut.some((l) => l.isMain)) {
         locationsToPut.sort((a, b) => a.createdAt - b.createdAt);
         locationsToPut[0].isMain = true;
       }
-      
-      await db.locations.bulkPut(locationsToPut);
+
+      if (locationsToPut.length > 0) {
+        await db.locations.bulkPut(locationsToPut);
+      }
     }
 
     // 5. Pull Profiles (Team Members)
     const { data: profilesData } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('organization_id', orgId);
-      
+      .from("profiles")
+      .select("*")
+      .eq("organization_id", orgId);
+
     if (profilesData) {
-      const teamToPut: TeamMember[] = profilesData.map(p => ({
+      const teamToPut: TeamMember[] = profilesData.map((p: any) => ({
         id: p.id,
         name: p.full_name || p.phone || "Utilisateur",
         role: p.role,
         phone: p.phone,
         location: p.location_id,
-        status: "Actif",
-        createdAt: new Date(p.created_at).getTime()
+        status: p.role === "blocked" ? "Suspendu" : "Actif",
+        createdAt: new Date(p.created_at).getTime(),
       }));
-      await db.teamMembers.bulkPut(teamToPut);
+      if (teamToPut.length > 0) {
+        await db.teamMembers.bulkPut(teamToPut);
+      }
     }
-
-    console.log("✅ Données récupérées (Pull) avec succès.");
   } catch (error) {
     console.error("❌ Erreur lors du Pull Supabase:", error);
   } finally {
@@ -171,178 +234,251 @@ export async function pullFromSupabase(orgId: string) {
   }
 }
 
-export async function syncWithSupabase() {
+export async function syncWithSupabase(): Promise<boolean> {
+  const res = await syncWithSupabaseDetailed();
+  return res.success;
+}
+
+export async function syncWithSupabaseDetailed(): Promise<SyncResult> {
   if (!supabaseUrl || supabaseUrl.includes("abcdefghijklmnopqrst")) {
-    console.log("Synchronisation ignorée : Clés Supabase non configurées ou invalides.");
-    return false;
+    return { success: false, error: "Supabase non configuré" };
   }
-  
-  // Prevent parallel syncs
+
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return { success: false, offline: true };
+  }
+
   if (isSyncingBackground) {
-    console.log("Synchronisation déjà en cours...");
-    return false;
+    return { success: false, error: "Synchronisation déjà en cours" };
   }
 
   try {
     isSyncingBackground = true;
-    console.log("🔄 Début de la synchronisation avec Supabase...");
-    
-    // Vérifier l'authentification
-    const { data: { session }, error: authError } = await supabase.auth.getSession();
+
+    // 1. Verify / refresh session cleanly (essential after 30+ days offline!)
+    let {
+      data: { session },
+      error: authError,
+    } = await supabase.auth.getSession();
+
     if (authError || !session) {
-      console.log("Synchronisation ignorée : Utilisateur non connecté.");
-      isSyncingBackground = false;
-      return false;
-    }
-
-    // --- SECURITY FIX: Prevent cross-account data leakage ---
-    const currentUserId = session.user.id;
-    // Check if we are running in the browser before accessing localStorage
-    if (typeof window !== 'undefined') {
-      const storedUserId = localStorage.getItem('sokoo_last_user_id');
-
-      if (storedUserId && storedUserId !== currentUserId) {
-        console.warn("Changement de compte détecté ! Nettoyage de la base de données locale pour éviter la fuite de données.");
-        try {
-          await Promise.all([
-            db.products.clear(),
-            db.sales.clear(),
-            db.movements.clear(),
-            db.locations.clear(),
-            db.teamMembers.clear()
-          ]);
-          localStorage.removeItem('sokoo_active_location');
-        } catch (e) {
-          console.error("Erreur lors du nettoyage de la base de données locale:", e);
-        }
+      // Try explicit refresh before declaring re-auth needed
+      const refreshed = await supabase.auth.refreshSession().catch(() => null);
+      if (refreshed?.data?.session) {
+        session = refreshed.data.session;
+      } else {
+        isSyncingBackground = false;
+        return { success: false, needsReauth: true };
       }
-      localStorage.setItem('sokoo_last_user_id', currentUserId);
     }
-    // --------------------------------------------------------
 
-    // Récupérer le profil et l'organization_id
+    // 2. Security check: prevent cross-account data leakage ONLY if different account logs in
+    const currentUserId = session.user.id;
+    if (typeof window !== "undefined") {
+      const storedUserId = localStorage.getItem("sokoo_last_user_id");
+      if (storedUserId && storedUserId !== currentUserId) {
+        await Promise.all([
+          db.products.clear(),
+          db.sales.clear(),
+          db.movements.clear(),
+          db.locations.clear(),
+          db.teamMembers.clear(),
+          db.pendingDeletes.clear(),
+        ]);
+        localStorage.removeItem("sokoo_active_location");
+      }
+      localStorage.setItem("sokoo_last_user_id", currentUserId);
+    }
+
+    // 3. Fetch profile + org + subscription to refresh offline snapshot
     const { data: profile, error: profileError } = await supabase
-      .from('profiles')
-      .select('organization_id, role, full_name, phone')
-      .eq('id', session.user.id)
+      .from("profiles")
+      .select(
+        `
+        organization_id,
+        role,
+        full_name,
+        phone,
+        location_id,
+        organizations (
+          name,
+          created_at,
+          subscriptions (
+            plan,
+            status,
+            current_period_end
+          )
+        )
+      `
+      )
+      .eq("id", session.user.id)
       .single();
 
     if (profileError || !profile?.organization_id) {
-      console.log("Synchronisation ignorée : Profil ou Organisation introuvable.");
-      return false;
+      isSyncingBackground = false;
+      return { success: false, error: "Organisation introuvable" };
     }
 
     const orgId = profile.organization_id;
-    const isExpired = typeof window !== 'undefined' && localStorage.getItem('isTrialExpired') === 'true';
+    const org: any = profile.organizations;
+    const nowMs = Date.now();
+    const activeSub =
+      org?.subscriptions && Array.isArray(org.subscriptions)
+        ? org.subscriptions.find(
+            (s: any) =>
+              s.status === "active" &&
+              (!s.current_period_end || new Date(s.current_period_end).getTime() > nowMs)
+          )
+        : null;
+    const trialEndsAt = org?.created_at
+      ? new Date(new Date(org.created_at).getTime() + 14 * 24 * 60 * 60 * 1000).toISOString()
+      : null;
 
-    // --- PUSH (Send local to cloud) ---
-    console.log("⬆️ Envoi des données vers Supabase...");
+    saveOfflineSession({
+      userId: session.user.id,
+      organizationId: orgId,
+      organizationName: org?.name,
+      locationId: profile.location_id,
+      role: profile.role || "owner",
+      fullName: profile.full_name || undefined,
+      phone: profile.phone || undefined,
+      hasActiveSub: Boolean(activeSub),
+      activePlan: activeSub?.plan,
+      subscriptionEndsAt: activeSub?.current_period_end || null,
+      trialEndsAt,
+      isBlocked: profile.role === "blocked",
+    });
 
-    if (isExpired) {
-      console.log("PUSH ignoré car l'abonnement est expiré. Veuillez renouveler votre abonnement.");
-    } else {
-      // 1. Synchroniser les Produits
+    const isExpired =
+      !activeSub && trialEndsAt !== null && new Date(trialEndsAt).getTime() < nowMs;
+    if (typeof window !== "undefined") {
+      localStorage.setItem("isTrialExpired", isExpired ? "true" : "false");
+    }
+
+    let pushedCount = 0;
+
+    // 4. PUSH all pending local data in chunks (handles 30+ days of offline volume cleanly!)
+    if (!isExpired && profile.role !== "blocked") {
+      // 4a. Pending Deletes first
+      const pendingDeletes = await db.pendingDeletes.toArray();
+      for (const del of pendingDeletes) {
+        if (del.table === "products") {
+          const { error: delErr } = await supabase
+            .from("products")
+            .delete()
+            .eq("id", del.recordId)
+            .eq("organization_id", orgId);
+          if (!delErr) {
+            await db.pendingDeletes.delete(del.id);
+            pushedCount++;
+          }
+        }
+      }
+
+      // 4b. Products (with purchase_price, barcode, image_url!)
       const localProducts = await db.products.toArray();
-    if (localProducts.length > 0) {
-      const { error: productsError } = await supabase.from('products').upsert(
-        localProducts.map(p => ({
-          id: p.id,
-          organization_id: orgId,
-          location_id: p.locationId || null,
-          name: p.name,
-          category: p.category,
-          unit_price: p.price,
-          // Removed purchase_price, barcode, image_url as they don't exist in Supabase yet
-          alert_threshold: 5,
-          is_active: p.status !== "Suspendu"
-        })),
-        { onConflict: 'id' }
-      );
-      if (productsError) {
-        console.error("Erreur de synchronisation (Produits):", productsError);
-        return false;
+      const productsToPush = localProducts.filter((p) => p.syncStatus !== "synced");
+      for (const batch of chunkArray(productsToPush, CHUNK_SIZE)) {
+        const { error: productsError } = await supabase.from("products").upsert(
+          batch.map((p) => ({
+            id: p.id,
+            organization_id: orgId,
+            location_id: p.locationId || null,
+            name: p.name,
+            category: p.category,
+            unit_price: p.price,
+            purchase_price: p.purchasePrice ?? null,
+            barcode: p.barcode ?? null,
+            image_url: p.imageUrl ?? null,
+            alert_threshold: 5,
+            is_active: p.status !== "Suspendu",
+          })),
+          { onConflict: "id" }
+        );
+        if (productsError) {
+          console.error("Erreur sync Produits:", productsError);
+          isSyncingBackground = false;
+          return { success: false, error: productsError.message };
+        }
+        await db.products.bulkPut(batch.map((p) => ({ ...p, syncStatus: "synced" })));
+        pushedCount += batch.length;
+      }
+
+      // 4c. Stock Movements (chunked)
+      const localMovements = await db.movements.toArray();
+      const movementsToPush = localMovements.filter((m) => m.syncStatus !== "synced");
+      for (const batch of chunkArray(movementsToPush, CHUNK_SIZE)) {
+        const { error: movementsError } = await supabase.from("stock_movements").upsert(
+          batch.map((m) => ({
+            client_generated_id: m.id,
+            organization_id: orgId,
+            location_id: m.locationId || null,
+            product_id: m.productId,
+            type: m.type,
+            quantity: m.quantity,
+            note: m.motif || null,
+            created_by: session!.user.id,
+            created_at: m.date,
+          })),
+          { onConflict: "client_generated_id" }
+        );
+        if (movementsError) {
+          console.error("Erreur sync Mouvements:", movementsError);
+          isSyncingBackground = false;
+          return { success: false, error: movementsError.message };
+        }
+        await db.movements.bulkPut(batch.map((m) => ({ ...m, syncStatus: "synced" })));
+        pushedCount += batch.length;
+      }
+
+      // 4d. Sales (chunked)
+      const localSales = await db.sales.toArray();
+      const salesToPush = localSales.filter((s) => s.syncStatus !== "synced");
+      for (const batch of chunkArray(salesToPush, CHUNK_SIZE)) {
+        const { error: salesError } = await supabase.from("sales").upsert(
+          batch.map((s) => ({
+            client_generated_id: s.id,
+            organization_id: orgId,
+            location_id: s.locationId || null,
+            subtotal: s.subtotal,
+            discount: s.discount,
+            total: s.total,
+            items: s.items,
+            payment_method: s.paymentMethod || "Espèces",
+            created_by: session!.user.id,
+            created_at: s.date,
+          })),
+          { onConflict: "client_generated_id" }
+        );
+        if (salesError) {
+          console.error("Erreur sync Ventes:", salesError);
+          isSyncingBackground = false;
+          return { success: false, error: salesError.message };
+        }
+        await db.sales.bulkPut(batch.map((s) => ({ ...s, syncStatus: "synced" })));
+        pushedCount += batch.length;
       }
     }
 
-    // 2. Synchroniser les Mouvements de stock
-    const localMovements = await db.movements.toArray();
-    if (localMovements.length > 0) {
-      const { error: movementsError } = await supabase.from('stock_movements').upsert(
-        localMovements.map(m => ({
-          client_generated_id: m.id,
-          organization_id: orgId,
-          product_id: m.productId,
-          type: m.type,
-          quantity: m.quantity,
-          note: m.motif,
-          created_by: session.user.id,
-          created_at: m.date
-        })),
-        { onConflict: 'client_generated_id' }
-      );
-      if (movementsError) {
-        console.error("Erreur de synchronisation (Mouvements):", movementsError);
-        return false;
-      }
-    }
-
-    // 3. Synchroniser les Ventes (Sales)
-    const localSales = await db.sales.toArray();
-    if (localSales.length > 0) {
-      const { error: salesError } = await supabase.from('sales').upsert(
-        localSales.map(s => ({
-          client_generated_id: s.id,
-          organization_id: orgId,
-          location_id: s.locationId || null,
-          subtotal: s.subtotal,
-          discount: s.discount,
-          total: s.total,
-          items: s.items,
-          payment_method: s.paymentMethod,
-          created_by: session.user.id,
-          created_at: s.date
-        })),
-        { onConflict: 'client_generated_id' }
-      );
-      if (salesError) {
-        console.error("Erreur de synchronisation (Ventes):", salesError);
-        return false;
-      }
-    }
-
-    // 4. Synchroniser les Lieux / Points de vente
-    // NOTE: On désactive le push des locations depuis Dexie car les locations 
-    // sont mises à jour via les Server Actions (updateUserProfile) et cela 
-    // peut écraser les modifications serveur si le state local est obsolète.
-      /*
-      const localLocations = await db.locations.toArray();
-      if (localLocations.length > 0) {
-        const locationsToUpsert = localLocations.map(l => ({
-          id: l.id,
-          name: l.name,
-          address: l.address
-        }));
-        
-        const res = await bulkSaveLocationsToSupabase(locationsToUpsert);
-        if (res?.error) console.error("Erreur de synchronisation (Boutiques):", res.error);
-      }
-      */
-    }
-
-    // --- PULL (Fetch from cloud to local) ---
-    // Do this after PUSH to ensure local changes are already in Supabase
-    // and we get the latest computed values (e.g. stock quantities)
-    // pullFromSupabase manually manages isSyncingBackground, but we'll temporarily release it
-    // so it doesn't get blocked by our own lock.
+    // 5. PULL latest cloud state cleanly
     isSyncingBackground = false;
     await pullFromSupabase(orgId);
-    
-    // We don't need to re-acquire the lock because we're at the end
-    console.log("✅ Synchronisation (Push & Pull) terminée avec succès.");
-    return true;
-  } catch (error) {
+    markSyncSuccessTimestamp();
+
+    // Broadcast sync completion for UI badges
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("sokoo:synced", { detail: { pushedCount } }));
+    }
+
+    return { success: true, pushedCount };
+  } catch (error: any) {
     console.error("❌ Erreur critique lors de la synchronisation :", error);
     isSyncingBackground = false;
-    return false;
+    return { success: false, error: error?.message || "Erreur réseau" };
   }
+}
+
+export function getCachedUserDisplayName(): string {
+  const cached = getOfflineSession();
+  return cached?.fullName || cached?.phone || "Vendeur";
 }

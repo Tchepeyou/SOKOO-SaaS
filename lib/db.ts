@@ -1,5 +1,7 @@
 import Dexie, { type EntityTable } from 'dexie';
 
+export type SyncStatus = 'pending' | 'synced';
+
 export interface Product {
   id: string; // UUID
   name: string;
@@ -9,9 +11,11 @@ export interface Product {
   purchasePrice?: number;
   barcode?: string;
   imageUrl?: string;
-  status: string; // "En stock", "Stock Faible", "Rupture"
+  status: string; // "En stock", "Stock Faible", "Rupture", "Suspendu"
   createdAt: number;
-  locationId?: string; // Ajouté pour l'isolement par point de vente
+  updatedAt?: number;
+  locationId?: string;
+  syncStatus?: SyncStatus;
 }
 
 export interface Movement {
@@ -24,7 +28,8 @@ export interface Movement {
   date: string; // ISO String
   timestamp: number;
   user: string;
-  locationId?: string; // Ajouté pour l'isolement par point de vente
+  locationId?: string;
+  syncStatus?: SyncStatus;
 }
 
 export interface SaleItem {
@@ -32,6 +37,7 @@ export interface SaleItem {
   productName: string;
   quantity: number;
   price: number;
+  purchasePrice?: number;
   total: number;
 }
 
@@ -44,14 +50,15 @@ export interface Sale {
   date: string;
   timestamp: number;
   user: string;
-  locationId?: string; // Ajouté pour l'isolement par point de vente
+  locationId?: string;
   paymentMethod?: string;
+  syncStatus?: SyncStatus;
 }
 
 export interface TeamMember {
   id: string;
   name: string;
-  role: string; // "Admin", "Superviseur", "Vendeur"
+  role: string; // "owner", "manager", "employee", "Admin", "Superviseur", "Vendeur"
   phone: string;
   location?: string;
   status: "Actif" | "Suspendu";
@@ -66,44 +73,113 @@ export interface Location {
   createdAt: number;
 }
 
+export interface PendingDelete {
+  id: string; // UUID
+  table: 'products' | 'movements' | 'sales' | 'locations';
+  recordId: string;
+  createdAt: number;
+}
+
 class SokooDB extends Dexie {
   products!: EntityTable<Product, 'id'>;
   movements!: EntityTable<Movement, 'id'>;
   sales!: EntityTable<Sale, 'id'>;
   teamMembers!: EntityTable<TeamMember, 'id'>;
   locations!: EntityTable<Location, 'id'>;
+  pendingDeletes!: EntityTable<PendingDelete, 'id'>;
 
   constructor() {
     super('SokooDB_v2');
+
     this.version(9).stores({
       products: 'id, name, category, status, locationId, barcode',
       movements: 'id, productId, type, timestamp, date, locationId',
       sales: 'id, timestamp, date, locationId',
       teamMembers: 'id, name, role, status',
-      locations: 'id, name, isMain'
+      locations: 'id, name, isMain',
+    });
+
+    // Version 10: suivi précis de synchronisation hors ligne longue durée + file de suppressions
+    this.version(10).stores({
+      products: 'id, name, category, status, locationId, barcode, syncStatus',
+      movements: 'id, productId, type, timestamp, date, locationId, syncStatus',
+      sales: 'id, timestamp, date, locationId, syncStatus',
+      teamMembers: 'id, name, role, status',
+      locations: 'id, name, isMain',
+      pendingDeletes: 'id, table, recordId, createdAt',
     });
   }
 }
 
 export const db = new SokooDB();
 
-// Attach hooks to trigger auto-sync on local changes
+export const LOW_STOCK_THRESHOLD = 5;
+
+export function computeStockStatus(stock: number): string {
+  if (stock <= 0) return "Rupture";
+  if (stock <= LOW_STOCK_THRESHOLD) return "Stock Faible";
+  return "En stock";
+}
+
+// Attach hooks to automatically mark offline mutations as 'pending' and trigger background sync
 if (typeof window !== 'undefined') {
-  const tables = ['products', 'movements', 'sales', 'teamMembers', 'locations'];
-  tables.forEach(tableName => {
-    db.table(tableName).hook('creating', () => {
-      import('./sync').then(m => m.triggerAutoSync());
+  const syncTrackedTables = ['products', 'movements', 'sales'] as const;
+
+  syncTrackedTables.forEach((tableName) => {
+    db.table(tableName).hook('creating', function (_primKey, obj) {
+      import('./sync').then((m) => {
+        if (!m.isSyncingBackground) {
+          m.triggerAutoSync();
+        }
+      });
+      if (!obj.syncStatus) {
+        obj.syncStatus = 'pending';
+      }
+      if (tableName === 'products' && !obj.updatedAt) {
+        obj.updatedAt = Date.now();
+      }
     });
-    db.table(tableName).hook('updating', () => {
-      import('./sync').then(m => m.triggerAutoSync());
+
+    db.table(tableName).hook('updating', function (modifications: any) {
+      import('./sync').then((m) => {
+        if (!m.isSyncingBackground) {
+          m.triggerAutoSync();
+        }
+      });
+      if (modifications.syncStatus === undefined) {
+        const extra: any = { syncStatus: 'pending' };
+        if (tableName === 'products') extra.updatedAt = Date.now();
+        return extra;
+      }
+      return undefined;
     });
+
     db.table(tableName).hook('deleting', () => {
-      import('./sync').then(m => m.triggerAutoSync());
+      import('./sync').then((m) => {
+        if (!m.isSyncingBackground) {
+          m.triggerAutoSync();
+        }
+      });
+    });
+  });
+}
+
+/**
+ * Supprime un produit localement ET met sa suppression en file d'attente pour Supabase
+ * afin qu'il ne réapparaisse jamais lors de la prochaine synchronisation.
+ */
+export async function deleteProductOfflineSafe(productId: string) {
+  await db.transaction('rw', db.products, db.pendingDeletes, async () => {
+    await db.products.delete(productId);
+    await db.pendingDeletes.add({
+      id: crypto.randomUUID(),
+      table: 'products',
+      recordId: productId,
+      createdAt: Date.now(),
     });
   });
 }
 
 export async function initMockData() {
-  // Mock data initialization is disabled now that Supabase sync is live.
-  // We want users to start with a completely empty local database.
+  // Désactivé : uniquement des données réelles.
 }

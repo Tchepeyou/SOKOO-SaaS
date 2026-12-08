@@ -2,11 +2,20 @@
 
 import { useState, useEffect, Suspense, useTransition } from "react";
 import { toast } from "sonner";
-import { Store, CreditCard, BellRing, Shield, Check, Smartphone, Mail, Key, Plus, MapPin, Package, Edit, Trash2, MessageCircle, ArrowRight, X, ChevronDown, User } from "lucide-react";
+import { Store, CreditCard, BellRing, Shield, Check, Smartphone, Mail, Key, Plus, MapPin, ArrowRight, User, HardDrive, RefreshCw, Cloud, CloudOff, Loader2 } from "lucide-react";
+import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { updateUserProfile } from "@/lib/actions/profile";
 import { createSubscriptionPayment, verifyChariowSubscriptionReturn } from "@/lib/actions/billing";
 import { createClient } from "@/lib/supabase/client";
+import { syncWithSupabaseDetailed } from "@/lib/sync";
+import {
+  getOfflineSession,
+  requestPersistentStorage,
+  warmOfflineRoutesCache,
+  getLastSyncDate,
+  MAX_OFFLINE_DAYS,
+} from "@/lib/offline";
 import SupportTickets from "@/components/dashboard/SupportTickets";
 import { useLocation } from "@/lib/contexts/LocationContext";
 import { useLiveQuery } from "dexie-react-hooks";
@@ -28,6 +37,22 @@ function SettingsContent() {
   const activeStore = useLiveQuery(() => 
     activeLocationId ? db.locations.get(activeLocationId) : undefined
   , [activeLocationId]);
+  const localStores = useLiveQuery(() => db.locations.toArray()) || [];
+  const pendingOfflineCount = useLiveQuery(async () => {
+    const [p, m, s, d] = await Promise.all([
+      db.products.filter((x) => x.syncStatus === "pending").count(),
+      db.movements.filter((x) => x.syncStatus === "pending").count(),
+      db.sales.filter((x) => x.syncStatus === "pending").count(),
+      db.pendingDeletes.count(),
+    ]);
+    return p + m + s + d;
+  }, []) ?? 0;
+
+  const [storageInfo, setStorageInfo] = useState<{ persisted: boolean; usageMB?: number; quotaMB?: number }>({ persisted: false });
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
+  const [isSyncingNow, setIsSyncingNow] = useState(false);
 
   const router = useRouter();
 
@@ -65,12 +90,36 @@ function SettingsContent() {
   const isExpired = isExpiredState || (searchParams.get("expired") === "true" && typeof window !== 'undefined' && localStorage.getItem('isTrialExpired') === 'true');
 
   useEffect(() => {
+    requestPersistentStorage().then(setStorageInfo).catch(() => {});
+
     async function fetchProfile() {
+      const cached = getOfflineSession();
+      if (cached) {
+        setProfileData({
+          full_name: cached.fullName || "",
+          phone: cached.phone || "",
+          role: cached.role || "owner",
+          organizations: {
+            name: cached.organizationName || "Ma Boutique",
+            created_at: cached.trialEndsAt
+              ? new Date(new Date(cached.trialEndsAt).getTime() - 14 * 24 * 60 * 60 * 1000).toISOString()
+              : new Date().toISOString(),
+            subscriptions: cached.hasActiveSub
+              ? [{ plan: cached.activePlan || "starter", status: "active", current_period_end: cached.subscriptionEndsAt }]
+              : [],
+          },
+        });
+      }
+
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setIsLoadingProfile(false);
+        return;
+      }
+
       try {
         const supabase = createClient();
         const { data: { session } } = await supabase.auth.getSession();
         if (session) {
-          // Charger les préférences depuis user_metadata
           const metadata = session.user.user_metadata || {};
           if (metadata.smsAlerts !== undefined) setSmsAlerts(metadata.smsAlerts);
           if (metadata.emailReports !== undefined) setEmailReports(metadata.emailReports);
@@ -87,7 +136,7 @@ function SettingsContent() {
           if (profile) setProfileData(profile);
         }
       } catch (error) {
-        console.error("Error fetching profile", error);
+        console.warn("Mode hors ligne : utilisation du profil local en cache.", error);
       } finally {
         setIsLoadingProfile(false);
       }
@@ -95,8 +144,67 @@ function SettingsContent() {
     fetchProfile();
   }, []);
 
-  const handleAction = (message: string) => {
-    toast.info(message);
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!navigator.onLine) {
+      toast.error("Une connexion internet est requise pour modifier votre mot de passe.");
+      return;
+    }
+    if (newPassword.length < 6) {
+      toast.error("Le mot de passe doit contenir au moins 6 caractères.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      toast.error("Les mots de passe ne correspondent pas.");
+      return;
+    }
+    setIsUpdatingPassword(true);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) {
+        toast.error(error.message);
+      } else {
+        toast.success("Mot de passe mis à jour avec succès !");
+        setNewPassword("");
+        setConfirmPassword("");
+      }
+    } finally {
+      setIsUpdatingPassword(false);
+    }
+  };
+
+  const handleSignOutOtherDevices = async () => {
+    if (!navigator.onLine) {
+      toast.error("Connexion internet requise.");
+      return;
+    }
+    const supabase = createClient();
+    const { error } = await supabase.auth.signOut({ scope: "others" });
+    if (error) toast.error(error.message);
+    else toast.success("Tous les autres appareils ont été déconnectés.");
+  };
+
+  const handleManualSyncAndWarm = async () => {
+    if (!navigator.onLine) {
+      toast.info("Mode hors ligne actif : vos données locales sont en sécurité.");
+      return;
+    }
+    setIsSyncingNow(true);
+    try {
+      const [res] = await Promise.all([
+        syncWithSupabaseDetailed(),
+        warmOfflineRoutesCache(),
+        requestPersistentStorage().then(setStorageInfo),
+      ]);
+      if (res.success) {
+        toast.success("Données synchronisées et cache hors ligne (90 jours) prêt !");
+      } else {
+        toast.error(res.error || "Erreur de synchronisation.");
+      }
+    } finally {
+      setIsSyncingNow(false);
+    }
   };
 
   const updatePreference = async (key: 'smsAlerts' | 'emailReports', value: boolean) => {
@@ -497,26 +605,54 @@ function SettingsContent() {
 
           {/* TAB: MES BOUTIQUES */}
           {activeTab === "Mes Boutiques" && (
-            <div className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-300">
-              <div>
-                <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2 mb-6">
-                  <Store className="w-5 h-5 text-brand-blue" />
-                  Gestion de mes points de vente
-                </h3>
-                
-                <div className="bg-slate-50 border border-slate-100 rounded-2xl p-6 text-center mb-8">
-                  <Store className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-                  <h4 className="text-slate-900 font-medium mb-2">Ajouter un nouveau point de vente</h4>
-                  <p className="text-slate-500 text-sm mb-4">Développez votre activité en gérant plusieurs points de vente depuis un seul compte.</p>
-                  <button 
-                    onClick={() => handleAction("L'ajout de boutiques multiples nécessite le plan Business. Redirection vers la page de mise à niveau...")} 
-                    className="inline-flex items-center gap-2 bg-brand-blue text-white px-5 py-2.5 rounded-xl text-sm font-medium hover:bg-brand-blue/90 transition-colors shadow-sm"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Créer une succursale
-                  </button>
+            <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
+                    <Store className="w-5 h-5 text-brand-blue" />
+                    Mes points de vente ({localStores.length})
+                  </h3>
+                  <p className="text-sm text-slate-500 mt-1">
+                    Consultez et gérez l&apos;ensemble de vos boutiques et entrepôts.
+                  </p>
                 </div>
+                <Link
+                  href="/dashboard/locations"
+                  className="inline-flex items-center gap-2 bg-slate-900 text-white px-4 py-2.5 rounded-xl text-sm font-semibold hover:bg-slate-800 transition-colors w-fit"
+                >
+                  <Plus className="w-4 h-4" />
+                  Gérer / Ajouter une boutique
+                </Link>
               </div>
+
+              {localStores.length > 0 ? (
+                <div className="grid sm:grid-cols-2 gap-4">
+                  {localStores.map((loc) => (
+                    <div
+                      key={loc.id}
+                      className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex items-start justify-between gap-3"
+                    >
+                      <div>
+                        <p className="font-bold text-slate-900">{loc.name}</p>
+                        <p className="text-xs text-slate-500 mt-1 flex items-center gap-1">
+                          <MapPin className="w-3.5 h-3.5" />
+                          {loc.address || "Adresse non renseignée"}
+                        </p>
+                      </div>
+                      {loc.isMain && (
+                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-100">
+                          Principal
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="bg-slate-50 border border-slate-100 rounded-2xl p-8 text-center">
+                  <Store className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+                  <p className="text-sm text-slate-500">Aucun point de vente enregistré localement.</p>
+                </div>
+              )}
             </div>
           )}
 
@@ -565,32 +701,110 @@ function SettingsContent() {
           {/* TAB: SÉCURITÉ */}
           {activeTab === "Sécurité" && (
             <div className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-300">
-              <div>
-                <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2 mb-6">
-                  <Shield className="w-5 h-5 text-slate-700" />
-                  Sécurité du Compte
-                </h3>
-                
-                <div className="space-y-6">
-                  <div className="flex items-center justify-between p-4 rounded-xl border border-slate-100 hover:border-slate-200 transition-colors bg-slate-50/50">
-                    <div className="flex items-start gap-3">
-                      <Key className="w-5 h-5 text-slate-400 mt-0.5" />
-                      <div>
-                        <p className="font-medium text-slate-900">Double Authentification (2FA)</p>
-                        <p className="text-sm text-slate-500">Sécurisez votre compte avec un code SMS à chaque connexion.</p>
-                      </div>
+              {/* Mode Hors Ligne & Stockage Longue Durée */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                      <HardDrive className="w-5 h-5" />
                     </div>
-                    <button onClick={() => handleAction("Configuration 2FA à venir...")} className="text-brand-blue font-medium text-sm hover:underline">
-                      Configurer
-                    </button>
+                    <div>
+                      <h3 className="font-bold text-slate-900">Mode Hors Ligne Longue Durée ({MAX_OFFLINE_DAYS} jours)</h3>
+                      <p className="text-xs text-slate-500">
+                        Vendez et gérez votre stock sans internet — synchronisation automatique au retour du réseau.
+                      </p>
+                    </div>
                   </div>
-                  
-                  <div className="pt-4 border-t border-slate-100">
-                    <button onClick={() => handleAction("Tous les autres appareils ont été déconnectés.")} className="text-brand-red font-medium text-sm hover:bg-brand-red/10 px-4 py-2 rounded-lg transition-colors">
-                      Déconnecter tous les autres appareils
-                    </button>
+                  <button
+                    type="button"
+                    disabled={isSyncingNow}
+                    onClick={handleManualSyncAndWarm}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-semibold transition-colors disabled:opacity-50 w-fit"
+                  >
+                    {isSyncingNow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                    Synchroniser &amp; Précharger
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                  <div className="bg-white p-3.5 rounded-xl border border-slate-200/80">
+                    <p className="text-slate-500">Stockage persistant</p>
+                    <p className="font-bold text-emerald-700 mt-1">
+                      {storageInfo.persisted ? "Activé (Protégé)" : "Actif (Local IndexedDB)"}
+                    </p>
+                  </div>
+                  <div className="bg-white p-3.5 rounded-xl border border-slate-200/80">
+                    <p className="text-slate-500">Opérations en attente</p>
+                    <p className="font-bold text-slate-900 mt-1">{pendingOfflineCount} élément(s)</p>
+                  </div>
+                  <div className="bg-white p-3.5 rounded-xl border border-slate-200/80">
+                    <p className="text-slate-500">Espace utilisé</p>
+                    <p className="font-bold text-slate-900 mt-1">
+                      {storageInfo.usageMB !== undefined ? `${storageInfo.usageMB} Mo` : "Léger"}
+                      {storageInfo.quotaMB ? ` / ${storageInfo.quotaMB} Mo` : ""}
+                    </p>
                   </div>
                 </div>
+              </div>
+
+              {/* Real Password Change */}
+              <div>
+                <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2 mb-4">
+                  <Key className="w-5 h-5 text-slate-700" />
+                  Modifier mon mot de passe
+                </h3>
+                <form onSubmit={handlePasswordChange} className="bg-slate-50 border border-slate-100 rounded-2xl p-6 grid sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                      Nouveau mot de passe (min. 6 caractères)
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-blue"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                      Confirmer le mot de passe
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-brand-blue"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={isUpdatingPassword}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 bg-brand-blue hover:bg-blue-600 text-white rounded-xl text-sm font-semibold transition-colors disabled:opacity-60"
+                    >
+                      {isUpdatingPassword && <Loader2 className="w-4 h-4 animate-spin" />}
+                      Mettre à jour le mot de passe
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-4">
+                <div>
+                  <p className="font-medium text-slate-900 text-sm">Sessions actives</p>
+                  <p className="text-xs text-slate-500">Déconnectez tous vos autres téléphones ou ordinateurs en un clic.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSignOutOtherDevices}
+                  className="text-brand-red font-semibold text-sm hover:bg-red-50 px-4 py-2 rounded-xl border border-red-100 transition-colors shrink-0"
+                >
+                  Déconnecter les autres appareils
+                </button>
               </div>
             </div>
           )}

@@ -3,8 +3,10 @@
 import { useState, useEffect, useMemo } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, Sale } from "@/lib/db";
-import { ReceiptText, Search, Calendar, ChevronRight, X, Printer, Wallet, Smartphone, CreditCard, Banknote, ShoppingCart } from "lucide-react";
+import { ReceiptText, Search, Calendar, ChevronRight, X, Printer, Wallet, Smartphone, CreditCard, Banknote, ShoppingCart, BarChart3 } from "lucide-react";
+import Link from "next/link";
 import { Receipt } from "@/components/dashboard/Receipt";
+import { getLocalDateKey } from "@/lib/offline";
 
 import { useLocation } from "@/lib/contexts/LocationContext";
 import { cn } from "@/lib/utils";
@@ -29,8 +31,8 @@ export default function SalesPage() {
   const [selectedSale, setSelectedSale] = useState<Sale | null>(null);
 
   const { todayRevenue, todaySalesCount, averageBasket } = useMemo(() => {
-    const today = new Date().toISOString().split('T')[0];
-    const todaysSales = allSales.filter(s => s.date.startsWith(today));
+    const todayKey = getLocalDateKey(new Date());
+    const todaysSales = allSales.filter(s => getLocalDateKey(s.timestamp || s.date) === todayKey);
     
     const revenue = todaysSales.reduce((sum, s) => sum + s.total, 0);
     const count = todaysSales.length;
@@ -43,8 +45,12 @@ export default function SalesPage() {
   }, [allSales]);
 
   const filteredSales = allSales.filter(sale => {
-    const matchesSearch = sale.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          sale.user.toLowerCase().includes(searchQuery.toLowerCase());
+    const q = searchQuery.toLowerCase();
+    const matchesSearch =
+      !q ||
+      sale.id.toLowerCase().includes(q) ||
+      (sale.user && sale.user.toLowerCase().includes(q)) ||
+      (sale.items && sale.items.some(i => i.productName.toLowerCase().includes(q)));
     const method = sale.paymentMethod || "Espèces";
     const matchesMethod = filterMethod === "Toutes" || method === filterMethod;
     return matchesSearch && matchesMethod;
@@ -81,14 +87,24 @@ export default function SalesPage() {
             total={selectedSale.total}
             date={selectedSale.date}
             user={selectedSale.user}
+            paymentMethod={selectedSale.paymentMethod}
           />
         </div>
       )}
 
       <div className="mb-6 shrink-0 print:hidden space-y-4">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Historique des Ventes</h2>
-          <p className="text-slate-500">Consultez et réimprimez vos tickets de caisse.</p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-2xl font-bold tracking-tight text-slate-900">Historique des Ventes</h2>
+            <p className="text-slate-500">Consultez et réimprimez vos tickets de caisse.</p>
+          </div>
+          <Link
+            href="/dashboard/reports"
+            className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl shadow-sm transition-colors w-fit"
+          >
+            <BarChart3 className="w-4 h-4" />
+            Analyses &amp; Export PDF
+          </Link>
         </div>
         
         {/* Statistics Cards */}

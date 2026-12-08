@@ -7,8 +7,10 @@ import { useState, useMemo, useEffect } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { useLiveQuery } from "dexie-react-hooks";
-import { db, Product, Movement } from "@/lib/db";
+import { db, Product, Movement, computeStockStatus, LOW_STOCK_THRESHOLD, deleteProductOfflineSafe } from "@/lib/db";
+import { getCachedUserDisplayName } from "@/lib/sync";
 import { useLocation } from "@/lib/contexts/LocationContext";
+import { toast } from "sonner";
 
 function ProductsContent() {
   const searchParams = useSearchParams();
@@ -46,8 +48,8 @@ function ProductsContent() {
                             (p.barcode && p.barcode.toLowerCase().includes(searchQuery.toLowerCase()));
       
       const matchesFilter = activeFilter === "Tous" || 
-                            (activeFilter === "En stock" && p.stock > 10) ||
-                            (activeFilter === "Stock Faible" && p.stock > 0 && p.stock <= 10) ||
+                            (activeFilter === "En stock" && p.stock > LOW_STOCK_THRESHOLD) ||
+                            (activeFilter === "Stock Faible" && p.stock > 0 && p.stock <= LOW_STOCK_THRESHOLD) ||
                             (activeFilter === "Rupture" && p.stock === 0);
                             
       return matchesSearch && matchesFilter;
@@ -79,9 +81,10 @@ function ProductsContent() {
         purchasePrice,
         barcode,
         imageUrl,
-        status: stock <= 0 ? "Rupture" : (stock <= 10 ? "Stock Faible" : "En stock"),
+        status: computeStockStatus(stock),
         createdAt: Date.now(),
-        locationId: activeLocationId || undefined
+        locationId: activeLocationId || undefined,
+        syncStatus: "pending",
       };
       
       const newProductId = await db.products.add(newProduct) as string;
@@ -95,9 +98,11 @@ function ProductsContent() {
         motif: motif || "Création de produit",
         date: new Date(dateInput).toISOString(),
         timestamp: Date.now(),
-        user: "Vous",
-        locationId: activeLocationId || undefined
+        user: getCachedUserDisplayName(),
+        locationId: activeLocationId || undefined,
+        syncStatus: "pending",
       });
+      toast.success(`Produit "${name}" ajouté avec succès !`);
       
     } else {
       const productId = formData.get("product_id") as string;
@@ -107,7 +112,8 @@ function ProductsContent() {
         
         await db.products.update(productId, {
           stock: newStock,
-          status: newStock === 0 ? "Rupture" : (newStock <= 10 ? "Stock Faible" : "En stock")
+          status: computeStockStatus(newStock),
+          syncStatus: "pending",
         });
         
         await db.movements.add({
@@ -119,9 +125,11 @@ function ProductsContent() {
           motif: motif || (movementType === "in" ? "Entrée de stock" : "Sortie de stock"),
           date: new Date(dateInput).toISOString(),
           timestamp: Date.now(),
-          user: "Vous",
-          locationId: activeLocationId || undefined
+          user: getCachedUserDisplayName(),
+          locationId: activeLocationId || undefined,
+          syncStatus: "pending",
         });
+        toast.success(`Mouvement enregistré pour "${product.name}"`);
       }
     }
     
@@ -148,7 +156,8 @@ function ProductsContent() {
       purchasePrice,
       barcode,
       stock: newStock,
-      status: newStock === 0 ? "Rupture" : (newStock <= 10 ? "Stock Faible" : "En stock")
+      status: computeStockStatus(newStock),
+      syncStatus: "pending",
     });
     
     // Log adjustment if stock changed
@@ -163,18 +172,21 @@ function ProductsContent() {
         motif: "Ajustement manuel du stock",
         date: new Date().toISOString(),
         timestamp: Date.now(),
-        user: "Vous",
-        locationId: activeLocationId || undefined
+        user: getCachedUserDisplayName(),
+        locationId: activeLocationId || undefined,
+        syncStatus: "pending",
       });
     }
     
+    toast.success(`Produit "${name}" mis à jour !`);
     setEditingProduct(null);
   };
 
   const handleDeleteProduct = async () => {
     if (!editingProduct || !editingProduct.id) return;
     if (confirm("Êtes-vous sûr de vouloir supprimer ce produit ?")) {
-      await db.products.delete(editingProduct.id);
+      await deleteProductOfflineSafe(editingProduct.id);
+      toast.success("Produit supprimé.");
       setEditingProduct(null);
     }
   };

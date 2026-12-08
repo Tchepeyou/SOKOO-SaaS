@@ -1,8 +1,9 @@
 {
-  "name": "Sokoo",
+  "name": "Sokoo — Gestion & Caisse",
   "short_name": "Sokoo",
-  "description": "Logiciel SaaS de gestion de point de vente",
-  "start_url": "/",
+  "description": "Logiciel SaaS de gestion de stock et caisse, fonctionnel 100% hors ligne",
+  "start_url": "/dashboard",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#0ea5e9",

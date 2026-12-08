@@ -2,7 +2,8 @@
 
 import { useState, useMemo } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { db, Product, SaleItem, Sale } from "@/lib/db";
+import { db, Product, SaleItem, Sale, computeStockStatus } from "@/lib/db";
+import { getCachedUserDisplayName } from "@/lib/sync";
 import { Receipt } from "@/components/dashboard/Receipt";
 import { Search, Plus, Minus, Trash2, ShoppingCart, CheckCircle2, ReceiptText, Printer, ArrowRight, X, ImageIcon, Wallet, CreditCard, Smartphone, Banknote } from "lucide-react";
 import { useLocation } from "@/lib/contexts/LocationContext";
@@ -60,6 +61,7 @@ export default function POSPage() {
         productId: product.id!,
         productName: product.name,
         price: product.price,
+        purchasePrice: product.purchasePrice,
         quantity: 1,
         total: product.price
       }];
@@ -115,17 +117,12 @@ export default function POSPage() {
       const isoDate = new Date(now).toISOString();
       const saleId = crypto.randomUUID();
 
-      // Get current user name from Supabase/Dexie
-      let currentUserName = "Utilisateur";
-      try {
-        const { createClient } = await import('@/lib/supabase/client');
-        const supabase = createClient();
-        const { data } = await supabase.auth.getSession();
-        if (data.session) {
-          const member = await db.teamMembers.get(data.session.user.id);
-          if (member) currentUserName = member.name;
-        }
-      } catch (e) {}
+      // Instant offline-safe user name resolution (no blocking network call)
+      let currentUserName = getCachedUserDisplayName();
+      if (currentUserName === "Vendeur") {
+        const members = await db.teamMembers.toArray();
+        if (members.length > 0) currentUserName = members[0].name;
+      }
       
       const newSale: Sale = {
         id: saleId,
@@ -137,7 +134,8 @@ export default function POSPage() {
         timestamp: now,
         user: currentUserName,
         locationId: activeLocationId || undefined,
-        paymentMethod: paymentMethod
+        paymentMethod: paymentMethod,
+        syncStatus: "pending",
       };
 
       await db.transaction('rw', db.products, db.movements, db.sales, async () => {
@@ -148,12 +146,13 @@ export default function POSPage() {
         for (const item of cart) {
           const product = await db.products.get(item.productId);
           if (product) {
-            const newStock = product.stock - item.quantity;
-            const newStatus = newStock > 5 ? "En stock" : (newStock > 0 ? "Stock Faible" : "Rupture");
+            const newStock = Math.max(0, product.stock - item.quantity);
+            const newStatus = computeStockStatus(newStock);
             
             await db.products.update(item.productId, {
               stock: newStock,
-              status: newStatus
+              status: newStatus,
+              syncStatus: "pending",
             });
 
             await db.movements.add({
@@ -162,11 +161,12 @@ export default function POSPage() {
               productName: item.productName,
               type: "out",
               quantity: item.quantity,
-              motif: `Vente (Ticket)`,
+              motif: `Vente (Ticket #${saleId.split("-")[0].toUpperCase()})`,
               date: isoDate,
               timestamp: now,
               user: currentUserName,
-              locationId: activeLocationId || undefined
+              locationId: activeLocationId || undefined,
+              syncStatus: "pending",
             });
           }
         }
