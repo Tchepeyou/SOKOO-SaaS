@@ -104,8 +104,15 @@ export async function registerWithPassword(formData: FormData) {
 }
 
 export async function updateOnboarding(formData: FormData) {
-  const storeName = formData.get("storeName") as string;
-  const locationName = formData.get("location") as string;
+  const storeName = (formData.get("storeName") as string || "").trim();
+  const locationName = (formData.get("location") as string || "").trim();
+  const rawCategory = (formData.get("category") as string || "").trim();
+  const customCategory = (formData.get("customCategory") as string || "").trim();
+
+  const resolvedSector =
+    rawCategory === "__custom__" || rawCategory.toLowerCase() === "autre"
+      ? customCategory
+      : rawCategory;
 
   const supabase = createClient();
   const { data: { session } } = await supabase.auth.getSession();
@@ -124,10 +131,15 @@ export async function updateOnboarding(formData: FormData) {
   const adminClient = createAdminClient();
 
   if (profile?.organization_id) {
-    // Update organization
+    // Update organization (nom + secteur d'activité personnalisé)
+    const orgUpdate: Record<string, any> = { name: storeName };
+    if (resolvedSector) {
+      orgUpdate.sector = resolvedSector;
+    }
+
     await adminClient
       .from("organizations")
-      .update({ name: storeName })
+      .update(orgUpdate)
       .eq("id", profile.organization_id);
 
     // Update location
@@ -138,6 +150,16 @@ export async function updateOnboarding(formData: FormData) {
         address: locationName 
       })
       .eq("organization_id", profile.organization_id);
+  }
+
+  // Persiste également le secteur dans les métadonnées utilisateur (disponible même hors ligne)
+  if (resolvedSector) {
+    await adminClient.auth.admin.updateUserById(session.user.id, {
+      user_metadata: {
+        ...(session.user.user_metadata || {}),
+        business_sector: resolvedSector,
+      },
+    }).catch((err) => console.warn("Mise à jour metadata secteur ignorée:", err));
   }
 
   revalidatePath("/dashboard", "layout");

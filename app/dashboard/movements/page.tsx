@@ -35,8 +35,10 @@ export default function MovementsPage() {
   }, []);
 
   const filteredMovements = allMovements.filter((movement) => {
-    const matchesSearch = movement.productName.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                          movement.user.toLowerCase().includes(searchQuery.toLowerCase());
+    const q = searchQuery.toLowerCase();
+    const matchesSearch = movement.productName.toLowerCase().includes(q) || 
+                          movement.user.toLowerCase().includes(q) ||
+                          (movement.motif ? movement.motif.toLowerCase().includes(q) : false);
     
     const matchesType = filterType === "all" || movement.type === filterType;
 
@@ -49,7 +51,7 @@ export default function MovementsPage() {
       return;
     }
 
-    const headers = ["Date", "Type", "Produit", "Quantité", "Utilisateur"];
+    const headers = ["Date", "Type", "Produit", "Motif", "Quantité", "Utilisateur"];
     
     const rows = filteredMovements.map(m => {
       const isOut = m.type === "out";
@@ -61,6 +63,7 @@ export default function MovementsPage() {
         escapeCsv(formattedDate),
         escapeCsv(isOut ? "Sortie" : "Entrée"),
         escapeCsv(m.productName),
+        escapeCsv(m.motif || ""),
         escapeCsv(isOut ? `-${m.quantity}` : `+${m.quantity}`),
         escapeCsv(m.user)
       ].join(",");
@@ -174,7 +177,12 @@ export default function MovementsPage() {
                           {isOut ? 'Sortie' : 'Entrée'}
                         </span>
                       </td>
-                      <td className="px-6 py-4 font-medium text-slate-900">{movement.productName}</td>
+                      <td className="px-6 py-4">
+                        <div className="font-medium text-slate-900">{movement.productName}</div>
+                        {movement.motif && (
+                          <div className="text-xs text-slate-400 mt-0.5">{movement.motif}</div>
+                        )}
+                      </td>
                       <td className={`px-6 py-4 text-right font-bold ${isOut ? 'text-red-600' : 'text-green-600'}`}>
                         {isOut ? '-' : '+'}{movement.quantity}
                       </td>

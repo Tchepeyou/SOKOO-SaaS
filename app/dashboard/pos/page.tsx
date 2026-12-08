@@ -5,8 +5,9 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { db, Product, SaleItem, Sale, computeStockStatus } from "@/lib/db";
 import { getCachedUserDisplayName } from "@/lib/sync";
 import { Receipt } from "@/components/dashboard/Receipt";
-import { Search, Plus, Minus, Trash2, ShoppingCart, CheckCircle2, ReceiptText, Printer, ArrowRight, X, ImageIcon, Wallet, CreditCard, Smartphone, Banknote } from "lucide-react";
+import { Search, Plus, Minus, Trash2, ShoppingCart, CheckCircle2, ReceiptText, Printer, ArrowRight, X, Wallet, CreditCard, Smartphone, Banknote } from "lucide-react";
 import { useLocation } from "@/lib/contexts/LocationContext";
+import { CUSTOM_OPTION_VALUE } from "@/lib/customOptions";
 import { toast } from "sonner";
 
 export default function POSPage() {
@@ -25,6 +26,7 @@ export default function POSPage() {
   const [showSuccess, setShowSuccess] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<string>("Espèces");
+  const [customPaymentMethod, setCustomPaymentMethod] = useState<string>("");
 
   // Filter products by search
   const filteredProducts = useMemo(() => {
@@ -110,6 +112,16 @@ export default function POSPage() {
 
   const handleCheckout = async () => {
     if (cart.length === 0 || isProcessing) return;
+    const resolvedPaymentMethod =
+      paymentMethod === CUSTOM_OPTION_VALUE
+        ? customPaymentMethod.trim()
+        : paymentMethod;
+
+    if (!resolvedPaymentMethod) {
+      toast.error("Veuillez préciser le mode de paiement personnalisé.");
+      return;
+    }
+
     setIsProcessing(true);
 
     try {
@@ -134,7 +146,7 @@ export default function POSPage() {
         timestamp: now,
         user: currentUserName,
         locationId: activeLocationId || undefined,
-        paymentMethod: paymentMethod,
+        paymentMethod: resolvedPaymentMethod,
         syncStatus: "pending",
       };
 
@@ -409,29 +421,50 @@ export default function POSPage() {
 
               <div className="mb-2 lg:mb-4">
                 <label className="text-[10px] lg:text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1 lg:mb-2 block">Mode de paiement</label>
-                <div className="grid grid-cols-3 gap-1 lg:gap-2">
+                <div className="grid grid-cols-4 gap-1 lg:gap-1.5">
                   <button 
-                    onClick={() => setPaymentMethod("Espèces")}
+                    type="button"
+                    onClick={() => { setPaymentMethod("Espèces"); setCustomPaymentMethod(""); }}
                     className={`flex flex-col items-center justify-center p-2 rounded-lg border text-xs font-medium transition-colors ${paymentMethod === "Espèces" ? "bg-brand-blue/10 border-brand-blue text-brand-blue" : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"}`}
                   >
-                    <Banknote className="w-5 h-5 mb-1" />
+                    <Banknote className="w-4 h-4 lg:w-5 lg:h-5 mb-1" />
                     Espèces
                   </button>
                   <button 
-                    onClick={() => setPaymentMethod("Mobile Money")}
+                    type="button"
+                    onClick={() => { setPaymentMethod("Mobile Money"); setCustomPaymentMethod(""); }}
                     className={`flex flex-col items-center justify-center p-2 rounded-lg border text-xs font-medium transition-colors ${paymentMethod === "Mobile Money" ? "bg-brand-blue/10 border-brand-blue text-brand-blue" : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"}`}
                   >
-                    <Smartphone className="w-5 h-5 mb-1" />
+                    <Smartphone className="w-4 h-4 lg:w-5 lg:h-5 mb-1" />
                     Mobile
                   </button>
                   <button 
-                    onClick={() => setPaymentMethod("Carte")}
+                    type="button"
+                    onClick={() => { setPaymentMethod("Carte"); setCustomPaymentMethod(""); }}
                     className={`flex flex-col items-center justify-center p-2 rounded-lg border text-xs font-medium transition-colors ${paymentMethod === "Carte" ? "bg-brand-blue/10 border-brand-blue text-brand-blue" : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"}`}
                   >
-                    <CreditCard className="w-5 h-5 mb-1" />
+                    <CreditCard className="w-4 h-4 lg:w-5 lg:h-5 mb-1" />
                     Carte
                   </button>
+                  <button 
+                    type="button"
+                    onClick={() => setPaymentMethod(CUSTOM_OPTION_VALUE)}
+                    className={`flex flex-col items-center justify-center p-2 rounded-lg border text-xs font-medium transition-colors ${paymentMethod === CUSTOM_OPTION_VALUE ? "bg-brand-blue/10 border-brand-blue text-brand-blue" : "bg-slate-50 border-slate-200 text-slate-500 hover:bg-slate-100"}`}
+                  >
+                    <Wallet className="w-4 h-4 lg:w-5 lg:h-5 mb-1" />
+                    Autre
+                  </button>
                 </div>
+                {paymentMethod === CUSTOM_OPTION_VALUE && (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={customPaymentMethod}
+                    onChange={(e) => setCustomPaymentMethod(e.target.value)}
+                    placeholder="Ex: Virement, Chèque, Crédit client..."
+                    className="mt-2 w-full px-3 py-2 rounded-lg border-0 ring-2 ring-inset ring-brand-blue/40 focus:ring-2 focus:ring-brand-blue bg-blue-50/30 text-slate-900 text-xs outline-none animate-in fade-in slide-in-from-top-1 duration-200"
+                  />
+                )}
               </div>
               
               <button 

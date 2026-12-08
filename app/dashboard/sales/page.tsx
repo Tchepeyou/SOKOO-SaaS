@@ -7,6 +7,7 @@ import { ReceiptText, Search, Calendar, ChevronRight, X, Printer, Wallet, Smartp
 import Link from "next/link";
 import { Receipt } from "@/components/dashboard/Receipt";
 import { getLocalDateKey } from "@/lib/offline";
+import { DEFAULT_PAYMENT_METHODS, mergeUniqueOptions } from "@/lib/customOptions";
 
 import { useLocation } from "@/lib/contexts/LocationContext";
 import { cn } from "@/lib/utils";
@@ -56,12 +57,17 @@ export default function SalesPage() {
     return matchesSearch && matchesMethod;
   });
 
+  const availablePaymentMethods = useMemo(
+    () => mergeUniqueOptions(DEFAULT_PAYMENT_METHODS, allSales.map((s) => s.paymentMethod)),
+    [allSales]
+  );
+
   const getPaymentIcon = (method?: string) => {
     switch(method) {
       case "Mobile Money": return <Smartphone className="w-4 h-4" />;
       case "Carte": return <CreditCard className="w-4 h-4" />;
-      case "Espèces": 
-      default: return <Banknote className="w-4 h-4" />;
+      case "Espèces": return <Banknote className="w-4 h-4" />;
+      default: return <Wallet className="w-4 h-4" />;
     }
   };
 
@@ -163,9 +169,11 @@ export default function SalesPage() {
               className="py-2.5 px-4 bg-slate-50 border-0 ring-1 ring-inset ring-slate-200 rounded-xl focus:ring-2 focus:ring-brand-blue text-slate-700 font-medium"
             >
               <option value="Toutes">Toutes les méthodes</option>
-              <option value="Espèces">Espèces</option>
-              <option value="Mobile Money">Mobile Money</option>
-              <option value="Carte">Carte bancaire</option>
+              {availablePaymentMethods.map((method) => (
+                <option key={method} value={method}>
+                  {method === "Carte" ? "Carte bancaire" : method}
+                </option>
+              ))}
             </select>
           </div>
           <div className="flex-1 overflow-y-auto p-4 bg-slate-50/50">

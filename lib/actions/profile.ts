@@ -8,6 +8,12 @@ export async function updateUserProfile(formData: FormData) {
   const fullName = formData.get("fullName") as string;
   const newPhone = formData.get("phone") as string;
   const orgName = formData.get("orgName") as string;
+  const rawSector = (formData.get("orgSector") as string || "").trim();
+  const customSector = (formData.get("customOrgSector") as string || "").trim();
+  const orgSector =
+    rawSector === "__custom__" || rawSector.toLowerCase() === "autre"
+      ? customSector
+      : rawSector;
   const locationName = formData.get("locationName") as string;
   const locationAddress = formData.get("locationAddress") as string;
   
@@ -36,11 +42,15 @@ export async function updateUserProfile(formData: FormData) {
       .eq("id", userId)
       .single();
 
-    // 1. Update auth.users SEULEMENT si le numéro de téléphone a changé
+    // 1. Update auth.users (téléphone si changé + secteur d'activité dans metadata)
     if (currentProfile?.phone !== formattedPhone) {
       const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(userId, {
         email: generatedEmail,
-        user_metadata: { phone: formattedPhone }
+        user_metadata: {
+          ...(session.user.user_metadata || {}),
+          phone: formattedPhone,
+          ...(orgSector ? { business_sector: orgSector } : {}),
+        }
       });
 
       if (authUpdateError) {
@@ -49,6 +59,13 @@ export async function updateUserProfile(formData: FormData) {
         }
         throw authUpdateError;
       }
+    } else if (orgSector) {
+      await adminClient.auth.admin.updateUserById(userId, {
+        user_metadata: {
+          ...(session.user.user_metadata || {}),
+          business_sector: orgSector,
+        }
+      }).catch((err) => console.warn("Mise à jour metadata secteur ignorée:", err));
     }
 
     // 2. Update public.profiles
@@ -65,10 +82,14 @@ export async function updateUserProfile(formData: FormData) {
     }
 
     // 3. Update organizations
-    if (currentProfile?.organization_id && orgName) {
+    if (currentProfile?.organization_id && (orgName || orgSector)) {
+      const orgUpdate: Record<string, any> = {};
+      if (orgName) orgUpdate.name = orgName;
+      if (orgSector) orgUpdate.sector = orgSector;
+
       const { error: orgError } = await adminClient
         .from("organizations")
-        .update({ name: orgName })
+        .update(orgUpdate)
         .eq("id", currentProfile.organization_id);
       if (orgError) throw orgError;
     }

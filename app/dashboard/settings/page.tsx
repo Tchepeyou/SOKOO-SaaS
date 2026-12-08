@@ -2,7 +2,7 @@
 
 import { useState, useEffect, Suspense, useTransition } from "react";
 import { toast } from "sonner";
-import { Store, CreditCard, BellRing, Shield, Check, Smartphone, Mail, Key, Plus, MapPin, ArrowRight, User, HardDrive, RefreshCw, Cloud, CloudOff, Loader2 } from "lucide-react";
+import { Store, CreditCard, BellRing, Shield, Check, Smartphone, Mail, Key, Plus, MapPin, ArrowRight, User, HardDrive, RefreshCw, Cloud, CloudOff, Loader2, Package, ChevronDown, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { updateUserProfile } from "@/lib/actions/profile";
@@ -16,6 +16,11 @@ import {
   getLastSyncDate,
   MAX_OFFLINE_DAYS,
 } from "@/lib/offline";
+import {
+  CUSTOM_OPTION_VALUE,
+  DEFAULT_BUSINESS_SECTORS,
+  normalizeSectorLabel,
+} from "@/lib/customOptions";
 import SupportTickets from "@/components/dashboard/SupportTickets";
 import { useLocation } from "@/lib/contexts/LocationContext";
 import { useLiveQuery } from "dexie-react-hooks";
@@ -53,6 +58,30 @@ function SettingsContent() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
   const [isSyncingNow, setIsSyncingNow] = useState(false);
+  const [selectedOrgSector, setSelectedOrgSector] = useState<string>("");
+  const [customOrgSector, setCustomOrgSector] = useState<string>("");
+
+  const applyInitialSector = (rawSector?: string | null) => {
+    const normalized = normalizeSectorLabel(rawSector);
+    if (!normalized) {
+      setSelectedOrgSector("");
+      setCustomOrgSector("");
+      return;
+    }
+    const preset = DEFAULT_BUSINESS_SECTORS.find(
+      (s) => s.toLowerCase() === normalized.toLowerCase()
+    );
+    if (preset) {
+      setSelectedOrgSector(preset);
+      setCustomOrgSector("");
+    } else if (normalized.toLowerCase() === "autre") {
+      setSelectedOrgSector(CUSTOM_OPTION_VALUE);
+      setCustomOrgSector("");
+    } else {
+      setSelectedOrgSector(CUSTOM_OPTION_VALUE);
+      setCustomOrgSector(normalized);
+    }
+  };
 
   const router = useRouter();
 
@@ -128,12 +157,18 @@ function SettingsContent() {
             .from("profiles")
             .select(`
               *,
-              organizations(name, created_at, subscriptions(plan, status, current_period_end)),
+              organizations(name, sector, created_at, subscriptions(plan, status, current_period_end)),
               locations(name, address)
             `)
             .eq("id", session.user.id)
             .single();
-          if (profile) setProfileData(profile);
+          if (profile) {
+            setProfileData(profile);
+            const sectorValue = (profile as any)?.organizations?.sector || metadata.business_sector || "";
+            applyInitialSector(sectorValue);
+          } else if (metadata.business_sector) {
+            applyInitialSector(metadata.business_sector);
+          }
         }
       } catch (error) {
         console.warn("Mode hors ligne : utilisation du profil local en cache.", error);
@@ -427,7 +462,7 @@ function SettingsContent() {
                     <div className="bg-slate-50 border border-slate-100 rounded-2xl p-6 grid sm:grid-cols-2 gap-6">
                       <div className="sm:col-span-2">
                         <label htmlFor="orgName" className="block text-sm font-medium text-slate-700 mb-1">
-                          Nom de l'entreprise / boutique principale
+                          Nom de l&apos;entreprise / boutique principale
                         </label>
                         <div className="relative rounded-xl shadow-sm">
                           <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
@@ -442,6 +477,54 @@ function SettingsContent() {
                             placeholder="Ex: Ma Super Boutique"
                           />
                         </div>
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label htmlFor="orgSector" className="block text-sm font-medium text-slate-700 mb-1">
+                          Secteur d&apos;activité / Service
+                        </label>
+                        <div className="relative rounded-xl shadow-sm">
+                          <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                            <Package className="h-5 w-5 text-slate-400" aria-hidden="true" />
+                          </div>
+                          <select
+                            id="orgSector"
+                            name="orgSector"
+                            value={selectedOrgSector}
+                            onChange={(e) => {
+                              setSelectedOrgSector(e.target.value);
+                              if (e.target.value !== CUSTOM_OPTION_VALUE) setCustomOrgSector("");
+                            }}
+                            className="block w-full appearance-none rounded-xl border-0 py-2.5 pl-10 pr-10 text-slate-900 bg-white ring-1 ring-inset ring-slate-200 focus:ring-2 focus:ring-inset focus:ring-brand-blue sm:text-sm sm:leading-6 transition-all cursor-pointer"
+                          >
+                            <option value="">Sélectionnez votre secteur ou service...</option>
+                            {DEFAULT_BUSINESS_SECTORS.map((sector) => (
+                              <option key={sector} value={sector}>{sector}</option>
+                            ))}
+                            <option value={CUSTOM_OPTION_VALUE}>Autre (Personnaliser mon secteur / service...)</option>
+                          </select>
+                          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3">
+                            <ChevronDown className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                          </div>
+                        </div>
+                        {selectedOrgSector === CUSTOM_OPTION_VALUE && (
+                          <div className="mt-2 animate-in fade-in slide-in-from-top-1 duration-200">
+                            <div className="relative rounded-xl shadow-sm">
+                              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                                <Sparkles className="h-4 w-4 text-brand-blue" aria-hidden="true" />
+                              </div>
+                              <input
+                                type="text"
+                                name="customOrgSector"
+                                required
+                                value={customOrgSector}
+                                onChange={(e) => setCustomOrgSector(e.target.value)}
+                                className="block w-full rounded-xl border-0 py-2.5 pl-9 pr-4 text-slate-900 bg-blue-50/30 focus:bg-white ring-2 ring-inset ring-brand-blue/40 placeholder:text-slate-400 focus:ring-2 focus:ring-inset focus:ring-brand-blue sm:text-sm sm:leading-6 transition-all"
+                                placeholder="Précisez votre secteur ou service (Ex: Pressing, Salon, Librairie...)"
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       <div>
