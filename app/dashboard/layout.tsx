@@ -144,36 +144,47 @@ export default function DashboardLayout({
         setIsAuthorized(true);
       }
 
-      // Fast path when strictly offline: use cached 90-day offline session immediately!
+      // 1. INSTANT OFFLINE-FIRST RENDER : si une session locale valide (< 90 jours) existe,
+      // on débloque l'interface IMMÉDIATEMENT (0 ms de spinner, même sur réseau mobile lent ou coupé).
+      const hasValidOfflineCache = Boolean(
+        cachedOffline && isOfflineSessionWithinWindow(cachedOffline)
+      );
+      if (hasValidOfflineCache && cachedOffline) {
+        const cachedExpired = isOfflineSubscriptionExpired(cachedOffline);
+        localStorage.setItem("isTrialExpired", cachedExpired ? "true" : "false");
+        applyRoleAndLock(
+          cachedOffline.role || "owner",
+          cachedExpired,
+          Boolean(cachedOffline.isBlocked)
+        );
+      }
+
+      // Si strictement hors ligne, inutile de tenter un appel réseau Supabase
       if (typeof navigator !== "undefined" && !navigator.onLine) {
-        if (cachedOffline && isOfflineSessionWithinWindow(cachedOffline)) {
-          const expired = isOfflineSubscriptionExpired(cachedOffline);
-          localStorage.setItem("isTrialExpired", expired ? "true" : "false");
-          applyRoleAndLock(cachedOffline.role || "owner", expired, Boolean(cachedOffline.isBlocked));
-          return;
+        if (!hasValidOfflineCache) {
+          setIsAuthorized(true);
         }
-        // Even if no snapshot yet, allow local offline usage if local Dexie has data
-        setIsAuthorized(true);
         return;
       }
 
+      // 2. Vérification réseau en arrière-plan (avec timeout strict pour ne jamais bloquer sur mobile)
       try {
         const supabase = createClient();
         const { data } = await supabase.auth.getSession();
 
         if (!data.session) {
-          // If offline cache is valid and user has pending offline work, keep them authorized while prompting re-auth!
-          if (cachedOffline && isOfflineSessionWithinWindow(cachedOffline)) {
+          if (hasValidOfflineCache && cachedOffline) {
             const pending = await getPendingSyncCount();
-            if (pending > 0) {
-              setNeedsReauthSync(true);
-              applyRoleAndLock(
-                cachedOffline.role || "owner",
-                isOfflineSubscriptionExpired(cachedOffline),
-                Boolean(cachedOffline.isBlocked)
-              );
+            if (!navigator.onLine || pending > 0) {
+              if (navigator.onLine && pending > 0) {
+                setNeedsReauthSync(true);
+              }
               return;
             }
+          }
+          if (!navigator.onLine) {
+            setIsAuthorized(true);
+            return;
           }
           setIsAuthorized(false);
           router.push("/login");
@@ -181,17 +192,17 @@ export default function DashboardLayout({
         }
 
         const userId = data.session.user.id;
-        let role = cachedOffline?.role || null;
+        let role: string = cachedOffline?.role || "owner";
         let isTrialExpired = localStorage.getItem("isTrialExpired") === "true";
         let blocked = false;
 
-        if (!role) {
+        if (!cachedOffline?.role) {
           const member = await db.teamMembers.get(userId);
-          if (member) role = member.role;
+          if (member?.role) role = member.role;
         }
 
         try {
-          const { data: profile } = await supabase
+          const profilePromise = supabase
             .from("profiles")
             .select(
               `
@@ -213,6 +224,11 @@ export default function DashboardLayout({
             )
             .eq("id", userId)
             .single();
+
+          const timeoutPromise = new Promise<{ data: null }>((resolve) =>
+            setTimeout(() => resolve({ data: null }), 5000)
+          );
+          const { data: profile } = (await Promise.race([profilePromise, timeoutPromise])) as any;
 
           if (profile) {
             role = profile.role || role || "owner";
@@ -266,17 +282,12 @@ export default function DashboardLayout({
             });
           }
         } catch (fetchError) {
-          // Network hiccup: smoothly fall back to cached offline session
+          // Network hiccup: smoothly keep cached offline session
           if (cachedOffline && isOfflineSessionWithinWindow(cachedOffline)) {
             role = cachedOffline.role || role;
             isTrialExpired = isOfflineSubscriptionExpired(cachedOffline);
             blocked = Boolean(cachedOffline.isBlocked);
           }
-        }
-
-        if (!role) {
-          setIsAuthorized(true);
-          return;
         }
 
         applyRoleAndLock(role, isTrialExpired, blocked);

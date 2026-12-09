@@ -121,28 +121,43 @@ export function computeStockStatus(stock: number): string {
   return "En stock";
 }
 
-// Attach hooks to automatically mark offline mutations as 'pending' and trigger background sync
+// Drapeau synchrone pour empêcher les écritures internes de synchronisation
+// (push confirmation / pull Supabase) de re-marquer les données comme 'pending'
+// ou de déclencher une boucle infinie d'auto-synchronisation.
+let _suppressSyncTracking = false;
+
+export function setSuppressSyncTracking(val: boolean) {
+  _suppressSyncTracking = val;
+}
+
+export function isSuppressingSyncTracking(): boolean {
+  return _suppressSyncTracking;
+}
+
+// Attach hooks to automatically mark user mutations as 'pending' and trigger background sync
 if (typeof window !== 'undefined') {
   const syncTrackedTables = ['products', 'movements', 'sales'] as const;
 
   syncTrackedTables.forEach((tableName) => {
     db.table(tableName).hook('creating', function (_primKey, obj) {
-      import('./sync').then((m) => {
-        if (!m.isSyncingBackground) {
-          m.triggerAutoSync();
-        }
-      });
+      if (_suppressSyncTracking) return;
       if (!obj.syncStatus) {
         obj.syncStatus = 'pending';
       }
       if (tableName === 'products' && !obj.updatedAt) {
         obj.updatedAt = Date.now();
       }
+      import('./sync').then((m) => {
+        if (!_suppressSyncTracking && !m.isSyncingBackground) {
+          m.triggerAutoSync();
+        }
+      });
     });
 
     db.table(tableName).hook('updating', function (modifications: any) {
+      if (_suppressSyncTracking) return undefined;
       import('./sync').then((m) => {
-        if (!m.isSyncingBackground) {
+        if (!_suppressSyncTracking && !m.isSyncingBackground) {
           m.triggerAutoSync();
         }
       });
@@ -155,8 +170,9 @@ if (typeof window !== 'undefined') {
     });
 
     db.table(tableName).hook('deleting', () => {
+      if (_suppressSyncTracking) return;
       import('./sync').then((m) => {
-        if (!m.isSyncingBackground) {
+        if (!_suppressSyncTracking && !m.isSyncingBackground) {
           m.triggerAutoSync();
         }
       });
@@ -167,10 +183,19 @@ if (typeof window !== 'undefined') {
 /**
  * Supprime un produit localement ET met sa suppression en file d'attente pour Supabase
  * afin qu'il ne réapparaisse jamais lors de la prochaine synchronisation.
+ * Nettoie également ses mouvements locaux encore 'pending' pour éviter toute erreur FK.
  */
 export async function deleteProductOfflineSafe(productId: string) {
-  await db.transaction('rw', db.products, db.pendingDeletes, async () => {
+  await db.transaction('rw', db.products, db.movements, db.pendingDeletes, async () => {
     await db.products.delete(productId);
+    const orphanPendingMovements = await db.movements
+      .where('productId')
+      .equals(productId)
+      .filter((m) => m.syncStatus !== 'synced')
+      .primaryKeys();
+    if (orphanPendingMovements.length > 0) {
+      await db.movements.bulkDelete(orphanPendingMovements as string[]);
+    }
     await db.pendingDeletes.add({
       id: crypto.randomUUID(),
       table: 'products',

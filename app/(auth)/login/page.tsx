@@ -2,9 +2,10 @@
 
 import { useFormStatus } from "react-dom";
 import { loginWithPassword, registerWithPassword } from "@/lib/actions/auth";
-import { Phone, Lock, ArrowRight, Loader2, UserPlus, LogIn, Eye, EyeOff } from "lucide-react";
+import { Phone, Lock, ArrowRight, Loader2, UserPlus, LogIn, Eye, EyeOff, WifiOff } from "lucide-react";
 import { useState, Suspense, useEffect } from "react";
 import Link from "next/link";
+import { getOfflineSession, isOfflineSessionWithinWindow } from "@/lib/offline";
 
 function SubmitButton({ isLogin }: { isLogin: boolean }) {
   const { pending } = useFormStatus();
@@ -30,6 +31,25 @@ function LoginContent() {
   const [error, setError] = useState<string | null>(null);
   const [isLogin, setIsLogin] = useState(defaultIsLogin);
   const [showPassword, setShowPassword] = useState(false);
+  const [offlineStoreName, setOfflineStoreName] = useState<string | null>(null);
+
+  useEffect(() => {
+    const checkOffline = () => {
+      const cached = getOfflineSession();
+      if (cached && isOfflineSessionWithinWindow(cached)) {
+        setOfflineStoreName(cached.organizationName || "Ma Boutique");
+      } else {
+        setOfflineStoreName(null);
+      }
+    };
+    checkOffline();
+    window.addEventListener("offline", checkOffline);
+    window.addEventListener("online", checkOffline);
+    return () => {
+      window.removeEventListener("offline", checkOffline);
+      window.removeEventListener("online", checkOffline);
+    };
+  }, []);
 
   // Removed aggressive DB clearing on mount to prevent data loss.
   // DB is now only cleared on explicit logout.
@@ -60,6 +80,28 @@ function LoginContent() {
             : "Renseignez votre numéro et un mot de passe pour démarrer gratuitement."}
         </p>
       </div>
+
+      {offlineStoreName && (
+        <div className="mb-6 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2.5">
+          <div className="flex items-center gap-2 text-emerald-800 text-xs font-bold uppercase tracking-wider">
+            <WifiOff className="w-4 h-4" />
+            Session hors ligne disponible
+          </div>
+          <p className="text-xs text-emerald-700 leading-relaxed">
+            Votre boutique <strong>{offlineStoreName}</strong> est prête sur cet appareil même sans internet.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              window.location.href = "/dashboard";
+            }}
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-xl transition-colors shadow-sm"
+          >
+            Ouvrir ma boutique hors ligne
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="flex bg-slate-100 p-1 rounded-2xl mb-8">
         <button

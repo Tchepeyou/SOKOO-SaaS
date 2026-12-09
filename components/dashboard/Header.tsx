@@ -171,15 +171,21 @@ export default function Header({ setSidebarOpen }: HeaderProps) {
 
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
-    const handleSynced = () => setLastSync(getLastSyncDate() || new Date());
+    const handleSyncStart = () => setIsSyncing(true);
+    const handleSynced = () => {
+      setIsSyncing(false);
+      setLastSync(getLastSyncDate() || new Date());
+    };
 
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    window.addEventListener("sokoo:sync-start", handleSyncStart);
     window.addEventListener("sokoo:synced", handleSynced);
 
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("sokoo:sync-start", handleSyncStart);
       window.removeEventListener("sokoo:synced", handleSynced);
     };
   }, []);
@@ -240,8 +246,8 @@ export default function Header({ setSidebarOpen }: HeaderProps) {
         setLastSync(new Date());
         toast.success(
           res.pushedCount && res.pushedCount > 0
-            ? `Synchronisation réussie (${res.pushedCount} élément(s) envoyé(s)).`
-            : "Toutes vos données sont déjà à jour."
+            ? `Synchronisation réussie (${res.pushedCount} élément(s) synchronisé(s) — compteur à 0).`
+            : "Toutes vos données sont synchronisées (0 en attente)."
         );
       } else if (res.needsReauth) {
         toast.error("Session expirée : reconnectez-vous pour synchroniser vos données hors ligne.");
@@ -499,7 +505,7 @@ export default function Header({ setSidebarOpen }: HeaderProps) {
           </button>
 
           {isSyncPopoverOpen && (
-            <div className="absolute right-0 mt-2 w-80 bg-white rounded-2xl shadow-xl border border-slate-100 p-4 space-y-3 z-50 animate-in fade-in slide-in-from-top-2 duration-200">
+            <div className="fixed inset-x-3 top-16 sm:inset-x-auto sm:top-auto sm:absolute sm:right-0 sm:mt-2 sm:w-80 bg-white rounded-2xl shadow-xl border border-slate-100 p-4 space-y-3 z-50 animate-in fade-in slide-in-from-top-2 duration-200">
               <div className="flex items-center justify-between">
                 <h4 className="text-sm font-bold text-slate-900">Mode Hors Ligne &amp; Synchro</h4>
                 <span

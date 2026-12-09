@@ -8,15 +8,13 @@ export async function middleware(request: NextRequest) {
 export const config = {
   matcher: [
     /*
-     * Match all request paths except for the ones starting with:
+     * Match all request paths except for:
      * - _next/static (static files)
      * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
-     * - sw.js (service worker)
-     * - workbox-*.js (workbox files)
-     * - manifest.json (PWA manifest)
-     * Feel free to modify this pattern to include more paths.
+     * - favicon.ico
+     * - PWA Service Worker & Workbox assets (sw.js, workbox-*, fallback-*, swe-worker-*, manifest.json, ~offline)
+     * - Static images & fonts
      */
-    '/((?!_next/static|_next/image|favicon.ico|sw\\.js|manifest\\.json|workbox-.*|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|sw\\.js|manifest\\.json|workbox-.*|fallback-.*|swe-worker-.*|~offline|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff|woff2)$).*)',
   ],
 }

@@ -152,26 +152,89 @@ const DASHBOARD_ROUTES_TO_CACHE = [
   "/dashboard/settings",
 ];
 
+const PUBLIC_ROUTES_TO_CACHE = ["/", "/login", "/~offline"];
+
 /**
- * Précharge silencieusement toutes les pages de l'espace client dans le cache navigateur
- * pour garantir une navigation fluide même après 30+ jours hors ligne.
+ * S'assure que le Service Worker PWA est enregistré (en production) pour permettre
+ * le rechargement hors ligne sur mobile et ordinateur.
+ */
+export async function ensureServiceWorkerReady(): Promise<boolean> {
+  if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
+    return false;
+  }
+  try {
+    const existing = await navigator.serviceWorker.getRegistration("/");
+    if (!existing) {
+      await navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+    }
+    await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise((resolve) => setTimeout(resolve, 3500)),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function cacheCleanHtmlRoute(cache: Cache, route: string, requireDashboardPath: boolean) {
+  try {
+    const absoluteUrl = new URL(route, window.location.origin).href;
+    const res = await fetch(absoluteUrl, {
+      credentials: "same-origin",
+      redirect: "follow",
+      cache: "no-store",
+      headers: {
+        Accept: "text/html,application/xhtml+xml",
+      },
+    });
+    if (!res.ok || res.redirected) return;
+    const ct = res.headers.get("content-type") || "";
+    if (!ct.includes("text/html")) return;
+    const finalPath = new URL(res.url).pathname;
+    if (requireDashboardPath && !finalPath.startsWith("/dashboard")) return;
+
+    // Retire Vary & Set-Cookie pour garantir un match 100% fiable lors d'une actualisation mobile hors ligne
+    const cleanHeaders = new Headers(res.headers);
+    cleanHeaders.delete("vary");
+    cleanHeaders.delete("set-cookie");
+    const body = await res.arrayBuffer();
+    const cleanResponse = new Response(body, {
+      status: 200,
+      statusText: "OK",
+      headers: cleanHeaders,
+    });
+    await cache.put(absoluteUrl, cleanResponse);
+  } catch {}
+}
+
+/**
+ * Précharge silencieusement toutes les pages HTML de l'espace client dans le cache navigateur
+ * (sans header Vary et strictement vérifiées text/html) pour garantir le rechargement complet
+ * hors ligne sur mobile pendant 90 jours.
  */
 export async function warmOfflineRoutesCache(): Promise<boolean> {
   if (typeof window === "undefined" || !navigator.onLine || !("caches" in window)) {
     return false;
   }
   try {
-    const cache = await caches.open("sokoo-dashboard-pages-v1");
-    await Promise.allSettled(
-      DASHBOARD_ROUTES_TO_CACHE.map(async (route) => {
-        try {
-          const res = await fetch(route, { credentials: "same-origin", redirect: "follow" });
-          if (res.ok && !res.redirected && new URL(res.url).pathname.startsWith("/dashboard")) {
-            await cache.put(route, res.clone());
-          }
-        } catch {}
-      })
-    );
+    await ensureServiceWorkerReady();
+
+    const [dashboardCache, publicCache] = await Promise.all([
+      caches.open("sokoo-dashboard-pages-v3"),
+      caches.open("sokoo-pages-v3"),
+    ]);
+
+    await Promise.allSettled([
+      ...DASHBOARD_ROUTES_TO_CACHE.map((route) =>
+        cacheCleanHtmlRoute(dashboardCache, route, true)
+      ),
+      ...PUBLIC_ROUTES_TO_CACHE.map((route) =>
+        cacheCleanHtmlRoute(publicCache, route, false)
+      ),
+    ]);
+
+    localStorage.setItem("sokoo_offline_cache_ready", String(Date.now()));
     return true;
   } catch {
     return false;
