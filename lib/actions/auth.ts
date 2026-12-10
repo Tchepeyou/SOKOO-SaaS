@@ -115,9 +115,9 @@ export async function updateOnboarding(formData: FormData) {
       : rawCategory;
 
   const supabase = createClient();
-  const { data: { session } } = await supabase.auth.getSession();
+  const { data: { user } } = await supabase.auth.getUser();
   
-  if (!session) {
+  if (!user) {
     redirect("/login");
   }
 
@@ -125,7 +125,7 @@ export async function updateOnboarding(formData: FormData) {
   const { data: profile } = await supabase
     .from("profiles")
     .select("organization_id, location_id")
-    .eq("id", session.user.id)
+    .eq("id", user.id)
     .single();
 
   const adminClient = createAdminClient();
@@ -154,9 +154,9 @@ export async function updateOnboarding(formData: FormData) {
 
   // Persiste également le secteur dans les métadonnées utilisateur (disponible même hors ligne)
   if (resolvedSector) {
-    await adminClient.auth.admin.updateUserById(session.user.id, {
+    await adminClient.auth.admin.updateUserById(user.id, {
       user_metadata: {
-        ...(session.user.user_metadata || {}),
+        ...(user.user_metadata || {}),
         business_sector: resolvedSector,
       },
     }).catch((err) => console.warn("Mise à jour metadata secteur ignorée:", err));

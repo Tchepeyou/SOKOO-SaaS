@@ -35,14 +35,51 @@ export async function GET(request: Request) {
 
       const { data: existingSub } = await supabase
         .from("subscriptions")
-        .select("plan, amount, organization_id")
+        .select("id, plan, status, amount, organization_id")
         .eq("id", sub_id)
         .maybeSingle();
 
-      const amount =
-        Number((transaction as any).amount) ||
-        existingSub?.amount ||
-        getPlanAmount(existingSub?.plan, pricing);
+      if (!existingSub) {
+        return NextResponse.redirect(
+          new URL("/dashboard/settings?tab=Abonnement&error=subscription_not_found", request.url)
+        );
+      }
+
+      // Empêcher la réutilisation d'une transaction FedaPay déjà validée pour un autre abonnement
+      const txRef = transaction.id.toString();
+      const { data: duplicateTx } = await supabase
+        .from("subscriptions")
+        .select("id")
+        .eq("mobile_money_reference", txRef)
+        .eq("status", "active")
+        .neq("id", sub_id)
+        .maybeSingle();
+
+      if (duplicateTx) {
+        return NextResponse.redirect(
+          new URL("/dashboard/settings?tab=Abonnement&error=duplicate_transaction", request.url)
+        );
+      }
+
+      const expectedAmount = existingSub.amount || getPlanAmount(existingSub.plan, pricing);
+      const paidAmount = Number((transaction as any).amount) || 0;
+      if (paidAmount > 0 && expectedAmount > 0 && paidAmount < expectedAmount) {
+        return NextResponse.redirect(
+          new URL("/dashboard/settings?tab=Abonnement&error=amount_mismatch", request.url)
+        );
+      }
+
+      const amount = paidAmount || expectedAmount;
+
+      // Remplacer les anciens abonnements actifs lors d'un changement de forfait (ex: Starter -> Business)
+      if (existingSub.organization_id) {
+        await supabase
+          .from("subscriptions")
+          .update({ status: "canceled", updated_at: now.toISOString() })
+          .eq("organization_id", existingSub.organization_id)
+          .eq("status", "active")
+          .neq("id", sub_id);
+      }
 
       await supabase
         .from("subscriptions")
@@ -50,7 +87,7 @@ export async function GET(request: Request) {
           status: "active",
           amount,
           payment_provider: "fedapay",
-          mobile_money_reference: transaction.id.toString(),
+          mobile_money_reference: txRef,
           paid_at: now.toISOString(),
           current_period_end: endDate.toISOString(),
           updated_at: now.toISOString(),

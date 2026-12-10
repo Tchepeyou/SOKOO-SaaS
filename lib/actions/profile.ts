@@ -25,20 +25,20 @@ export async function updateUserProfile(formData: FormData) {
   const generatedEmail = `${formattedPhone.replace('+', '')}@sokoo.app`;
 
   const supabase = createClient();
-  const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+  const { data: { user }, error: userError } = await supabase.auth.getUser();
 
-  if (sessionError || !session) {
+  if (userError || !user) {
     return { error: "Vous devez être connecté pour modifier votre profil." };
   }
 
-  const userId = session.user.id;
+  const userId = user.id;
   const adminClient = createAdminClient();
 
   try {
     // 0. Récupérer le profil actuel pour avoir les IDs
     const { data: currentProfile } = await adminClient
       .from("profiles")
-      .select("phone, organization_id, location_id")
+      .select("phone, organization_id, location_id, role")
       .eq("id", userId)
       .single();
 
@@ -47,7 +47,7 @@ export async function updateUserProfile(formData: FormData) {
       const { error: authUpdateError } = await adminClient.auth.admin.updateUserById(userId, {
         email: generatedEmail,
         user_metadata: {
-          ...(session.user.user_metadata || {}),
+          ...(user.user_metadata || {}),
           phone: formattedPhone,
           ...(orgSector ? { business_sector: orgSector } : {}),
         }
@@ -62,7 +62,7 @@ export async function updateUserProfile(formData: FormData) {
     } else if (orgSector) {
       await adminClient.auth.admin.updateUserById(userId, {
         user_metadata: {
-          ...(session.user.user_metadata || {}),
+          ...(user.user_metadata || {}),
           business_sector: orgSector,
         }
       }).catch((err) => console.warn("Mise à jour metadata secteur ignorée:", err));
@@ -116,15 +116,17 @@ export async function updateUserProfile(formData: FormData) {
        }
     }
     
-    if (targetLocationId && (locationName || locationAddress)) {
+    if (targetLocationId && (locationName || locationAddress) && currentProfile?.organization_id) {
       const updateData: any = {};
       if (locationName) updateData.name = locationName;
       if (locationAddress) updateData.address = locationAddress;
       
+      // Protection anti-IDOR : toujours scoper par organization_id !
       const { error: locError } = await adminClient
         .from("locations")
         .update(updateData)
-        .eq("id", targetLocationId);
+        .eq("id", targetLocationId)
+        .eq("organization_id", currentProfile.organization_id);
       if (locError) throw locError;
     }
 

@@ -10,6 +10,7 @@ import {
 } from "./db";
 import { createClient } from "@/lib/supabase/client";
 import { markSyncSuccessTimestamp, saveOfflineSession, getOfflineSession } from "./offline";
+import { resolvePlanFromOrgData } from "./plans";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const supabase = createClient();
@@ -349,7 +350,8 @@ async function executeSyncInternal(): Promise<SyncResult> {
           subscriptions (
             plan,
             status,
-            current_period_end
+            current_period_end,
+            created_at
           )
         )
       `
@@ -363,18 +365,9 @@ async function executeSyncInternal(): Promise<SyncResult> {
 
     const orgId = profile.organization_id;
     const org: any = profile.organizations;
-    const nowMs = Date.now();
-    const activeSub =
-      org?.subscriptions && Array.isArray(org.subscriptions)
-        ? org.subscriptions.find(
-            (s: any) =>
-              s.status === "active" &&
-              (!s.current_period_end || new Date(s.current_period_end).getTime() > nowMs)
-          )
-        : null;
-    const trialEndsAt = org?.created_at
-      ? new Date(new Date(org.created_at).getTime() + 14 * 24 * 60 * 60 * 1000).toISOString()
-      : null;
+    const resolved = resolvePlanFromOrgData(org?.created_at, org?.subscriptions);
+    const activeSub = resolved.activeSub;
+    const trialEndsAt = resolved.trialEndsAt;
 
     saveOfflineSession({
       userId: session.user.id,
@@ -391,8 +384,7 @@ async function executeSyncInternal(): Promise<SyncResult> {
       isBlocked: profile.role === "blocked",
     });
 
-    const isExpired =
-      !activeSub && trialEndsAt !== null && new Date(trialEndsAt).getTime() < nowMs;
+    const isExpired = resolved.entitlements.isExpired;
     if (typeof window !== "undefined") {
       localStorage.setItem("isTrialExpired", isExpired ? "true" : "false");
     }

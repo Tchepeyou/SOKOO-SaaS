@@ -160,6 +160,14 @@ export async function verifyChariowSubscriptionReturn(subId: string) {
         const pricing = await getPlanPricing(adminClient);
         const amount = sub.amount || getPlanAmount(sub.plan, pricing);
 
+        // Remplacer tout ancien abonnement actif lors d'un changement de forfait (ex: Starter -> Business)
+        await adminClient
+          .from("subscriptions")
+          .update({ status: "canceled", updated_at: now.toISOString() })
+          .eq("organization_id", profile.organization_id)
+          .eq("status", "active")
+          .neq("id", sub.id);
+
         await adminClient
           .from("subscriptions")
           .update({

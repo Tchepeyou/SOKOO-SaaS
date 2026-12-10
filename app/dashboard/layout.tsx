@@ -19,6 +19,8 @@ import {
 import { toast } from "sonner";
 
 import { LocationProvider } from "@/lib/contexts/LocationContext";
+import { PlanProvider } from "@/lib/contexts/PlanContext";
+import { resolvePlanFromOrgData } from "@/lib/plans";
 import MobileNavBar from "@/components/dashboard/MobileNavBar";
 
 export default function DashboardLayout({
@@ -217,7 +219,8 @@ export default function DashboardLayout({
                 subscriptions (
                   plan,
                   status,
-                  current_period_end
+                  current_period_end,
+                  created_at
                 )
               )
             `
@@ -239,31 +242,11 @@ export default function DashboardLayout({
             let trialEndsAt: string | null = null;
 
             if (org) {
-              activeSub =
-                org.subscriptions && Array.isArray(org.subscriptions)
-                  ? org.subscriptions.find(
-                      (s: any) =>
-                        s.status === "active" &&
-                        (!s.current_period_end ||
-                          new Date(s.current_period_end).getTime() > nowMs)
-                    )
-                  : null;
-              trialEndsAt = org.created_at
-                ? new Date(
-                    new Date(org.created_at).getTime() + 14 * 24 * 60 * 60 * 1000
-                  ).toISOString()
-                : null;
-
-              if (activeSub) {
-                isTrialExpired = false;
-                localStorage.setItem("isTrialExpired", "false");
-              } else if (trialEndsAt && new Date(trialEndsAt).getTime() < nowMs) {
-                isTrialExpired = true;
-                localStorage.setItem("isTrialExpired", "true");
-              } else {
-                isTrialExpired = false;
-                localStorage.setItem("isTrialExpired", "false");
-              }
+              const resolved = resolvePlanFromOrgData(org.created_at, org.subscriptions);
+              activeSub = resolved.activeSub;
+              trialEndsAt = resolved.trialEndsAt;
+              isTrialExpired = resolved.entitlements.isExpired;
+              localStorage.setItem("isTrialExpired", isTrialExpired ? "true" : "false");
             }
 
             saveOfflineSession({
@@ -345,8 +328,9 @@ export default function DashboardLayout({
   }
 
   return (
-    <LocationProvider>
-      <div className="flex h-screen overflow-hidden print:h-auto print:overflow-visible print:block bg-slate-50 dark:bg-slate-950">
+    <PlanProvider>
+      <LocationProvider>
+        <div className="flex h-screen overflow-hidden print:h-auto print:overflow-visible print:block bg-slate-50 dark:bg-slate-950">
         {!isLocked && (
           <div className="print:hidden">
             <Sidebar isOpen={isSidebarOpen} setIsOpen={setIsSidebarOpen} />
@@ -389,6 +373,7 @@ export default function DashboardLayout({
           </div>
         )}
       </div>
-    </LocationProvider>
+      </LocationProvider>
+    </PlanProvider>
   );
 }

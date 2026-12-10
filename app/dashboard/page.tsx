@@ -7,11 +7,13 @@ import {
   TrendingUp,
   ArchiveX,
   ArrowRight,
+  Lock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import Link from "next/link";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useLocation } from "@/lib/contexts/LocationContext";
+import { usePlan } from "@/lib/contexts/PlanContext";
 import { db, LOW_STOCK_THRESHOLD } from "@/lib/db";
 import { getLocalDateKey } from "@/lib/offline";
 import { useMemo, useState, useEffect } from "react";
@@ -27,6 +29,7 @@ import {
 
 export default function DashboardPage() {
   const { activeLocationId } = useLocation();
+  const { entitlements } = usePlan();
   const [isMounted, setIsMounted] = useState(false);
 
   useEffect(() => {
@@ -169,7 +172,8 @@ export default function DashboardPage() {
               href="/dashboard/reports"
               className="text-xs font-semibold text-brand-blue hover:underline flex items-center gap-1"
             >
-              Rapport complet
+              {!entitlements.canUseAdvancedReports && <Lock className="w-3 h-3" />}
+              {entitlements.canUseAdvancedReports ? "Rapport complet" : "Rapport complet (Business)"}
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>

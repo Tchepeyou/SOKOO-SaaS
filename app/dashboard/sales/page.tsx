@@ -3,17 +3,19 @@
 import { useState, useEffect, useMemo } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, Sale } from "@/lib/db";
-import { ReceiptText, Search, Calendar, ChevronRight, X, Printer, Wallet, Smartphone, CreditCard, Banknote, ShoppingCart, BarChart3 } from "lucide-react";
+import { ReceiptText, Search, Calendar, ChevronRight, X, Printer, Wallet, Smartphone, CreditCard, Banknote, ShoppingCart, BarChart3, Lock } from "lucide-react";
 import Link from "next/link";
 import { Receipt } from "@/components/dashboard/Receipt";
 import { getLocalDateKey } from "@/lib/offline";
 import { DEFAULT_PAYMENT_METHODS, mergeUniqueOptions } from "@/lib/customOptions";
 
 import { useLocation } from "@/lib/contexts/LocationContext";
+import { usePlan } from "@/lib/contexts/PlanContext";
 import { cn } from "@/lib/utils";
 
 export default function SalesPage() {
   const { activeLocationId } = useLocation();
+  const { entitlements } = usePlan();
   const [isMounted, setIsMounted] = useState(false);
 
   useEffect(() => {
@@ -108,8 +110,12 @@ export default function SalesPage() {
             href="/dashboard/reports"
             className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl shadow-sm transition-colors w-fit"
           >
-            <BarChart3 className="w-4 h-4" />
-            Analyses &amp; Export PDF
+            {entitlements.canUseAdvancedReports ? (
+              <BarChart3 className="w-4 h-4" />
+            ) : (
+              <Lock className="w-4 h-4 text-blue-300" />
+            )}
+            {entitlements.canUseAdvancedReports ? "Analyses & Export PDF" : "Rapports Avancés (Business)"}
           </Link>
         </div>
         

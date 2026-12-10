@@ -608,7 +608,13 @@ export async function adminCreateManualSubscription(input: {
   const now = new Date();
   const endDate = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
 
-  // Clean up any stale pending subscriptions for this org
+  // Remplacer tout ancien abonnement actif (ex: passage manuel Starter -> Business) et nettoyer les pending
+  await adminClient
+    .from("subscriptions")
+    .update({ status: "canceled", updated_at: now.toISOString() })
+    .eq("organization_id", input.organizationId)
+    .eq("status", "active");
+
   await adminClient
     .from("subscriptions")
     .delete()

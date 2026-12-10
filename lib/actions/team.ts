@@ -1,58 +1,88 @@
 "use server";
 
+import crypto from "crypto";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { revalidatePath } from "next/cache";
 import { checkPlanLimits } from "@/lib/limits";
 
-export async function createInvite(formData: FormData) {
-  const phone = formData.get("phone") as string;
-  const role = formData.get("role") as string;
-  const name = formData.get("name") as string; // Optional but good for UI
-  const location_id = formData.get("location_id") as string; // Optionnel (pour assigner une boutique)
+const ALLOWED_INVITE_ROLES = new Set(["owner", "manager", "employee"]);
 
-  if (!phone || !role || !name) {
-    return { error: "Tous les champs sont requis." };
+export async function createInvite(formData: FormData) {
+  const phone = ((formData.get("phone") as string) || "").trim();
+  const role = ((formData.get("role") as string) || "").trim();
+  const location_id = ((formData.get("location_id") as string) || "").trim();
+
+  if (!phone || !role) {
+    return { error: "Le numéro de téléphone et le rôle sont requis." };
+  }
+
+  if (!ALLOWED_INVITE_ROLES.has(role)) {
+    return { error: "Rôle sélectionné invalide." };
   }
 
   const supabase = createClient();
-  const { data: { session } } = await supabase.auth.getSession();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
 
-  if (!session) {
+  if (!user) {
     return { error: "Non autorisé" };
   }
 
-  // Get user profile to find organization_id
-  const { data: profile } = await supabase
+  const adminClient = createAdminClient();
+  const { data: profile } = await adminClient
     .from("profiles")
     .select("organization_id, role")
-    .eq("id", session.user.id)
+    .eq("id", user.id)
     .single();
 
-  if (!profile?.organization_id || !["owner", "manager", "Admin"].includes(profile.role)) {
+  if (!profile?.organization_id || !["owner", "manager", "Admin"].includes(profile.role || "")) {
     return { error: "Vous n'avez pas les permissions nécessaires." };
   }
 
-  // Vérifier la limite du plan
-  const limits = await checkPlanLimits(profile.organization_id, 'users');
+  // Seul un propriétaire peut inviter un autre administrateur/propriétaire
+  if (role === "owner" && !["owner", "Admin"].includes(profile.role || "")) {
+    return { error: "Seul le propriétaire peut attribuer le rôle Administrateur." };
+  }
+
+  // Vérifier que la boutique assignée appartient bien à cette organisation
+  let safeLocationId: string | null = null;
+  if (location_id) {
+    const { data: loc } = await adminClient
+      .from("locations")
+      .select("id")
+      .eq("id", location_id)
+      .eq("organization_id", profile.organization_id)
+      .maybeSingle();
+    if (!loc) {
+      return { error: "Boutique assignée invalide." };
+    }
+    safeLocationId = loc.id;
+  }
+
+  // Vérification stricte de la limite du forfait (Starter = 1 utilisateur max -> bloque toute invitation)
+  const limits = await checkPlanLimits(profile.organization_id, "users", 1);
   if (!limits.allowed) {
     return { error: limits.message };
   }
 
-  // Generate a random token
-  const token = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+  // Jeton cryptographiquement sécurisé (256 bits)
+  const token = crypto.randomBytes(32).toString("hex");
+  const formattedPhone = phone.startsWith("+")
+    ? phone.replace(/\s+/g, "")
+    : `+237${phone.replace(/\s+/g, "")}`;
 
-  const formattedPhone = phone.startsWith("+") ? phone.replace(/\s+/g, '') : `+237${phone.replace(/\s+/g, '')}`;
-
-  const { data: invite, error } = await supabase
+  const { error } = await adminClient
     .from("invites")
     .insert({
       organization_id: profile.organization_id,
       phone: formattedPhone,
-      role: role,
-      token: token,
-      location_id: location_id || null,
+      role,
+      token,
+      location_id: safeLocationId,
     })
-    .select()
+    .select("id")
     .single();
 
   if (error) {
@@ -61,23 +91,35 @@ export async function createInvite(formData: FormData) {
   }
 
   revalidatePath("/dashboard/team");
-  
-  return { 
-    success: true, 
-    token: token,
-    inviteUrl: `${process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000"}/invite/${token}`
+
+  const appUrl =
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
+
+  return {
+    success: true,
+    token,
+    inviteUrl: `${appUrl}/invite/${token}`,
   };
 }
 
 export async function acceptInvite(token: string) {
-  const supabase = createClient();
-  const { data: { session } } = await supabase.auth.getSession();
+  if (!token || typeof token !== "string" || token.length < 10) {
+    return { error: "Jeton d'invitation invalide." };
+  }
 
-  if (!session) {
+  const supabase = createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
     return { error: "Vous devez être connecté pour accepter cette invitation." };
   }
 
-  const { data: invite, error: inviteError } = await supabase
+  const adminClient = createAdminClient();
+  const { data: invite, error: inviteError } = await adminClient
     .from("invites")
     .select("*, organizations(name)")
     .eq("token", token)
@@ -88,26 +130,39 @@ export async function acceptInvite(token: string) {
     return { error: "Invitation introuvable ou déjà acceptée." };
   }
 
-  // Update user profile to join the organization
-  const { error: profileError } = await supabase
+  // Vérifier que le forfait de l'organisation cible autorise toujours multi-utilisateurs
+  // (0 car cette invitation en attente est déjà comptée, mais on vérifie le plan non-Starter et non-expiré)
+  const limits = await checkPlanLimits(invite.organization_id, "users", 0);
+  if (!limits.allowed) {
+    return { error: limits.message };
+  }
+  if (limits.plan === "starter") {
+    return {
+      error:
+        "Cette boutique est sur le forfait Starter (1 utilisateur maximum). Le propriétaire doit passer au forfait Business.",
+    };
+  }
+
+  const safeRole = ALLOWED_INVITE_ROLES.has(invite.role) ? invite.role : "employee";
+
+  const { error: profileError } = await adminClient
     .from("profiles")
     .update({
       organization_id: invite.organization_id,
-      role: invite.role,
-      location_id: invite.location_id,
+      role: safeRole,
+      location_id: invite.location_id || null,
     })
-    .eq("id", session.user.id);
+    .eq("id", user.id);
 
   if (profileError) {
     return { error: "Erreur lors de la mise à jour du profil." };
   }
 
-  // Mark invite as accepted
-  await supabase
+  await adminClient
     .from("invites")
     .update({ accepted_at: new Date().toISOString() })
     .eq("id", invite.id);
 
   revalidatePath("/dashboard");
-  return { success: true, orgName: invite.organizations?.name };
+  return { success: true, orgName: (invite as any).organizations?.name };
 }

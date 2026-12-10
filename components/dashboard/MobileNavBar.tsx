@@ -17,15 +17,18 @@ import {
   BellRing,
   BarChart3,
   ReceiptText,
+  Lock,
 } from "lucide-react";
 import { signOut } from "@/lib/actions/sign-out";
 import { db } from "@/lib/db";
 import { syncWithSupabaseDetailed, getPendingSyncCount } from "@/lib/sync";
 import { clearOfflineSession } from "@/lib/offline";
+import { usePlan } from "@/lib/contexts/PlanContext";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 
 export default function MobileNavBar() {
   const pathname = usePathname();
+  const { entitlements } = usePlan();
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
@@ -94,11 +97,12 @@ export default function MobileNavBar() {
           {navItems.map((item) => {
             const isActive = pathname === item.href;
             const Icon = item.icon;
+            const isLocked = item.href === "/dashboard/reports" && !entitlements.canUseAdvancedReports;
             return (
               <Link
                 key={item.href}
                 href={item.href}
-                className={`flex flex-col items-center justify-center flex-1 h-12 rounded-full transition-all ${
+                className={`relative flex flex-col items-center justify-center flex-1 h-12 rounded-full transition-all ${
                   isActive
                     ? "bg-slate-900 text-white shadow-md"
                     : "text-slate-500 hover:bg-slate-100"
@@ -106,6 +110,9 @@ export default function MobileNavBar() {
               >
                 <Icon className="w-5 h-5 mb-0.5" />
                 <span className="text-[10px] font-semibold">{item.label}</span>
+                {isLocked && (
+                  <Lock className="w-2.5 h-2.5 absolute top-1.5 right-3 text-brand-blue" />
+                )}
               </Link>
             );
           })}
@@ -146,21 +153,27 @@ export default function MobileNavBar() {
               {moreItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = pathname === item.href;
+                const isLocked = item.href === "/dashboard/team" && !entitlements.canUseMultiUsers;
                 return (
                   <Link
                     key={item.href}
                     href={item.href}
                     onClick={() => setIsMoreMenuOpen(false)}
-                    className="flex flex-col items-center gap-2"
+                    className="flex flex-col items-center gap-2 relative"
                   >
                     <div
-                      className={`w-14 h-14 rounded-2xl flex items-center justify-center transition-colors ${
+                      className={`relative w-14 h-14 rounded-2xl flex items-center justify-center transition-colors ${
                         isActive
                           ? "bg-brand-blue/10 text-brand-blue"
                           : "bg-slate-50 text-slate-600"
                       }`}
                     >
                       <Icon className="w-6 h-6" />
+                      {isLocked && (
+                        <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-blue-100 text-brand-blue flex items-center justify-center border border-white">
+                          <Lock className="w-2.5 h-2.5" />
+                        </span>
+                      )}
                     </div>
                     <span className="text-xs font-semibold text-slate-700 text-center">
                       {item.label}

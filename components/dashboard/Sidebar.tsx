@@ -16,6 +16,7 @@ import {
   X,
   ReceiptText,
   BarChart3,
+  Lock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { signOut } from "@/lib/actions/sign-out";
@@ -23,6 +24,7 @@ import { db } from "@/lib/db";
 import { createClient } from "@/lib/supabase/client";
 import { syncWithSupabaseDetailed, getPendingSyncCount } from "@/lib/sync";
 import { getOfflineSession, clearOfflineSession } from "@/lib/offline";
+import { usePlan } from "@/lib/contexts/PlanContext";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 
 const navigation = [
@@ -45,6 +47,7 @@ interface SidebarProps {
 
 export default function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   const pathname = usePathname();
+  const { entitlements } = usePlan();
   const [role, setRole] = useState<string | null>("owner");
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
@@ -169,26 +172,38 @@ export default function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               const isActive =
                 pathname === item.href ||
                 (item.href !== "/dashboard" && pathname?.startsWith(`${item.href}`));
+              const isLockedFeature =
+                (item.href === "/dashboard/reports" && !entitlements.canUseAdvancedReports) ||
+                (item.href === "/dashboard/team" && !entitlements.canUseMultiUsers);
+
               return (
                 <Link
                   key={item.name}
                   href={item.href}
                   onClick={() => setIsOpen(false)}
                   className={cn(
-                    "group flex items-center px-3 py-2.5 text-sm font-medium rounded-xl transition-all duration-200",
+                    "group flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-xl transition-all duration-200",
                     isActive
                       ? "bg-white shadow-sm border border-slate-200/60 text-slate-900 font-semibold"
                       : "hover:bg-slate-200/50 hover:text-slate-900 text-slate-600"
                   )}
                 >
-                  <item.icon
-                    className={cn(
-                      "mr-3 h-5 w-5 flex-shrink-0 transition-colors duration-200",
-                      isActive ? "text-brand-blue" : "text-slate-400 group-hover:text-slate-600"
-                    )}
-                    aria-hidden="true"
-                  />
-                  {item.name}
+                  <span className="flex items-center min-w-0">
+                    <item.icon
+                      className={cn(
+                        "mr-3 h-5 w-5 flex-shrink-0 transition-colors duration-200",
+                        isActive ? "text-brand-blue" : "text-slate-400 group-hover:text-slate-600"
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{item.name}</span>
+                  </span>
+                  {isLockedFeature && (
+                    <span className="ml-2 inline-flex items-center gap-0.5 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-md bg-blue-50 text-brand-blue border border-blue-100 shrink-0">
+                      <Lock className="w-2.5 h-2.5" />
+                      Pro
+                    </span>
+                  )}
                 </Link>
               );
             })}

@@ -36,6 +36,7 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
 import { useLocation } from "@/lib/contexts/LocationContext";
+import { usePlan } from "@/lib/contexts/PlanContext";
 import { toast } from "sonner";
 
 interface HeaderProps {
@@ -60,6 +61,7 @@ export default function Header({ setSidebarOpen }: HeaderProps) {
 
   const localLocations = useLiveQuery(() => db.locations.toArray()) || [];
   const { activeLocationId, setActiveLocationId } = useLocation();
+  const { entitlements } = usePlan();
 
   // Live count of offline operations waiting to sync
   const pendingCount =
@@ -663,7 +665,7 @@ export default function Header({ setSidebarOpen }: HeaderProps) {
                 {activeShop?.name || "Ma Boutique"}
               </span>
               <span className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold">
-                Boutique
+                {entitlements.label}
               </span>
             </div>
             <ChevronDown className="h-4 w-4 text-slate-400 ml-1" />

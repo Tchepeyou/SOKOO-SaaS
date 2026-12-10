@@ -51,6 +51,12 @@ export async function POST(req: Request) {
 
           await supabaseAdmin
             .from("subscriptions")
+            .update({ status: "canceled", updated_at: now.toISOString() })
+            .eq("organization_id", orgId)
+            .eq("status", "active");
+
+          await supabaseAdmin
+            .from("subscriptions")
             .delete()
             .eq("organization_id", orgId)
             .eq("status", "pending");

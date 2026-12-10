@@ -2,7 +2,7 @@
 
 import { useState, useMemo } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { db, Product, SaleItem, Sale, computeStockStatus } from "@/lib/db";
+import { db, Product, SaleItem, Sale, computeStockStatus, setSuppressSyncTracking } from "@/lib/db";
 import { getCachedUserDisplayName } from "@/lib/sync";
 import { Receipt } from "@/components/dashboard/Receipt";
 import { Search, Plus, Minus, Trash2, ShoppingCart, CheckCircle2, ReceiptText, Printer, ArrowRight, X, Wallet, CreditCard, Smartphone, Banknote } from "lucide-react";
@@ -161,11 +161,18 @@ export default function POSPage() {
             const newStock = Math.max(0, product.stock - item.quantity);
             const newStatus = computeStockStatus(newStock);
             
-            await db.products.update(item.productId, {
-              stock: newStock,
-              status: newStatus,
-              syncStatus: "pending",
-            });
+            // Le stock Supabase est calculé dynamiquement depuis stock_movements (vue current_stock) :
+            // on met à jour le stock local sans marquer le produit 'pending' (évite qu'un vendeur
+            // n'ait besoin d'un droit UPDATE sur products lors de la synchronisation).
+            setSuppressSyncTracking(true);
+            try {
+              await db.products.update(item.productId, {
+                stock: newStock,
+                status: newStatus,
+              });
+            } finally {
+              setSuppressSyncTracking(false);
+            }
 
             await db.movements.add({
               id: crypto.randomUUID(),

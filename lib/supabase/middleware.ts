@@ -56,10 +56,6 @@ export async function updateSession(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser()
 
-  if (request.cookies.has("dev_bypass")) {
-    return supabaseResponse;
-  }
-
   const isPublicRoute = 
     request.nextUrl.pathname === '/' ||
     request.nextUrl.pathname.startsWith('/login') ||

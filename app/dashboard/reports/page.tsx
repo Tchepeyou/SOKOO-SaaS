@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { useLiveQuery } from "dexie-react-hooks";
 import { useLocation } from "@/lib/contexts/LocationContext";
+import { usePlan } from "@/lib/contexts/PlanContext";
+import { UpgradeGate } from "@/components/dashboard/UpgradeGate";
 import { db } from "@/lib/db";
 import {
   computeSalesAnalytics,
@@ -56,6 +58,7 @@ const PERIOD_TABS: { id: ReportPeriod; label: string }[] = [
 
 export default function ReportsPage() {
   const { activeLocationId } = useLocation();
+  const { entitlements } = usePlan();
   const [isMounted, setIsMounted] = useState(false);
   const [period, setPeriod] = useState<ReportPeriod>("30d");
   const [trafficMode, setTrafficMode] = useState<"daily" | "hourly" | "weekday">("daily");
@@ -110,6 +113,10 @@ export default function ReportsPage() {
   );
 
   const handleExportPDF = async () => {
+    if (!entitlements.canUseAdvancedReports) {
+      toast.error("L'export PDF des rapports avancés est réservé au forfait Business.");
+      return;
+    }
     setIsExportingPDF(true);
     try {
       await downloadSalesReportPDF(analytics, {
@@ -126,6 +133,10 @@ export default function ReportsPage() {
   };
 
   const handleExportCSV = () => {
+    if (!entitlements.canUseAdvancedReports) {
+      toast.error("L'export CSV des rapports avancés est réservé au forfait Business.");
+      return;
+    }
     try {
       downloadSalesReportCSV(analytics, {
         shopName: activeLocation?.name || "Ma Boutique Sokoo",
@@ -144,6 +155,11 @@ export default function ReportsPage() {
         Chargement de vos analyses...
       </div>
     );
+  }
+
+  // Les rapports avancés sont exclusivement inclus dans Business / Enterprise (et Essai gratuit 14j)
+  if (!entitlements.canUseAdvancedReports) {
+    return <UpgradeGate feature="reports" currentPlanLabel={entitlements.label} />;
   }
 
   return (

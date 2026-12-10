@@ -37,6 +37,7 @@ export function saveOfflineSession(snapshot: Omit<OfflineSessionSnapshot, "cache
     };
     localStorage.setItem(OFFLINE_SESSION_KEY, JSON.stringify(full));
     localStorage.setItem("sokoo_last_user_id", snapshot.userId);
+    window.dispatchEvent(new CustomEvent("sokoo:session-updated", { detail: full }));
   } catch (e) {
     console.warn("[Offline] Impossible de sauvegarder la session locale:", e);
   }

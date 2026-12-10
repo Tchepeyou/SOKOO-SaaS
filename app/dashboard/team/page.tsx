@@ -7,6 +7,8 @@ import { createClient } from "@/lib/supabase/client";
 import { createInvite } from "@/lib/actions/team";
 import { toast } from "sonner";
 import { ConfirmModal } from "@/components/ui/ConfirmModal";
+import { usePlan } from "@/lib/contexts/PlanContext";
+import { UpgradeGate } from "@/components/dashboard/UpgradeGate";
 import { 
   UserPlus, 
   MoreHorizontal, 
@@ -20,6 +22,7 @@ import {
 } from "lucide-react";
 
 export default function TeamPage() {
+  const { entitlements } = usePlan();
   const teamMembers = useLiveQuery(() => db.teamMembers.reverse().toArray()) || [];
   const localLocations = useLiveQuery(() => db.locations.toArray()) || [];
   const [invites, setInvites] = useState<any[]>([]);
@@ -137,6 +140,10 @@ export default function TeamPage() {
       default: return <Users className="w-4 h-4 text-slate-500" />;
     }
   };
+
+  if (!entitlements.canUseMultiUsers) {
+    return <UpgradeGate feature="team" currentPlanLabel={entitlements.label} />;
+  }
 
   return (
     <>

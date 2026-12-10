@@ -193,8 +193,15 @@ export async function POST(request: Request) {
         }
       }
 
-      // Clean up any other stale pending rows for this organization
+      // Clean up any other stale pending rows and supersede previous active plan (ex: Starter -> Business)
       if (activatedOrgId && activatedSubId) {
+        await supabase
+          .from("subscriptions")
+          .update({ status: "canceled", updated_at: now.toISOString() })
+          .eq("organization_id", activatedOrgId)
+          .eq("status", "active")
+          .neq("id", activatedSubId);
+
         await supabase
           .from("subscriptions")
           .delete()

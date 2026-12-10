@@ -21,6 +21,7 @@ import {
   DEFAULT_BUSINESS_SECTORS,
   normalizeSectorLabel,
 } from "@/lib/customOptions";
+import { resolvePlanFromOrgData } from "@/lib/plans";
 import SupportTickets from "@/components/dashboard/SupportTickets";
 import { useLocation } from "@/lib/contexts/LocationContext";
 import { useLiveQuery } from "dexie-react-hooks";
@@ -157,7 +158,7 @@ function SettingsContent() {
             .from("profiles")
             .select(`
               *,
-              organizations(name, sector, created_at, subscriptions(plan, status, current_period_end)),
+              organizations(name, sector, created_at, subscriptions(plan, status, current_period_end, created_at)),
               locations(name, address)
             `)
             .eq("id", session.user.id)
@@ -313,26 +314,29 @@ function SettingsContent() {
     });
   };
 
-  let currentPlanName = "Essentiel (Essai Gratuit)";
+  let currentPlanKey: "trial" | "starter" | "business" | "enterprise" | "expired" = "trial";
+  let currentPlanName = "Essai Gratuit (14 jours)";
   let daysRemainingText = "Calcul des jours restants...";
   let showPremiumButton = true;
 
   if (profileData?.organizations) {
     const org = profileData.organizations;
-    const activeSub = org.subscriptions?.find((s: any) => s.status === 'active');
+    const resolved = resolvePlanFromOrgData(org.created_at, org.subscriptions);
+    currentPlanKey = resolved.entitlements.plan;
+    currentPlanName = resolved.entitlements.label;
 
-    if (activeSub) {
-      currentPlanName = activeSub.plan === 'starter' ? 'Starter' : activeSub.plan === 'business' ? 'Business' : 'Enterprise';
-      const endDate = new Date(activeSub.current_period_end);
-      const diffTime = endDate.getTime() - new Date().getTime();
-      const diffDays = Math.max(0, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
-      daysRemainingText = diffDays > 0 ? `Il vous reste ${diffDays} jours d'abonnement.` : "Votre abonnement a expiré.";
-      showPremiumButton = activeSub.plan === 'starter';
+    if (resolved.entitlements.isPaid) {
+      daysRemainingText =
+        resolved.daysRemaining > 0
+          ? `Il vous reste ${resolved.daysRemaining} jour(s) d'abonnement.`
+          : "Votre abonnement a expiré.";
+      showPremiumButton = currentPlanKey === "starter";
+    } else if (resolved.entitlements.isTrial) {
+      daysRemainingText = `Il vous reste ${resolved.daysRemaining} jour(s) d'essai gratuit (accès complet).`;
+      showPremiumButton = true;
     } else {
-      const trialEndsAt = new Date(new Date(org.created_at).getTime() + 14 * 24 * 60 * 60 * 1000);
-      const diffTime = trialEndsAt.getTime() - new Date().getTime();
-      const diffDays = Math.max(0, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
-      daysRemainingText = diffDays > 0 ? `Il vous reste ${diffDays} jours d'essai gratuit.` : "Votre période d'essai a expiré.";
+      daysRemainingText = "Votre période d'essai ou abonnement a expiré.";
+      showPremiumButton = true;
     }
   }
 
@@ -613,7 +617,12 @@ function SettingsContent() {
 
                 <div className="grid md:grid-cols-3 gap-6">
                   {/* Plan Starter */}
-                  <div className="border border-slate-200 rounded-2xl p-6 relative flex flex-col bg-white hover:shadow-md hover:border-slate-300 hover:-translate-y-1 transition-all duration-300">
+                  <div className={`rounded-2xl p-6 relative flex flex-col bg-white hover:shadow-md hover:-translate-y-1 transition-all duration-300 ${currentPlanKey === "starter" ? "border-2 border-emerald-500 shadow-md" : "border border-slate-200 hover:border-slate-300"}`}>
+                    {currentPlanKey === "starter" && (
+                      <div className="absolute top-0 right-6 transform -translate-y-1/2 bg-emerald-600 text-white px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest shadow-sm">
+                        Actif
+                      </div>
+                    )}
                     <h4 className="text-lg font-bold text-slate-900">Starter</h4>
                     <p className="text-sm text-slate-500 mt-1">Boutique individuelle.</p>
                     <div className="mt-4 mb-6">
@@ -621,22 +630,26 @@ function SettingsContent() {
                       <span className="text-sm text-slate-500"> FCFA/mois</span>
                     </div>
                     <ul className="space-y-3 mb-6 flex-1">
-                      {["Produits illimités", "Alertes de stock", "1 Utilisateur"].map((feature, i) => (
+                      {["1 Boutique individuelle", "Produits illimités", "Alertes de stock", "1 Utilisateur"].map((feature, i) => (
                         <li key={i} className="flex items-start gap-2 text-sm text-slate-700 leading-tight">
                           <Check className="w-4 h-4 text-brand-blue shrink-0 mt-0.5" />
                           {feature}
                         </li>
                       ))}
                     </ul>
-                    <button disabled={loadingPlan === 'starter'} onClick={() => handleSubscribe('starter')} className="w-full text-center py-2 border border-slate-200 text-slate-700 rounded-xl font-medium text-sm hover:bg-slate-50 hover:border-slate-300 transition-all disabled:opacity-70">
-                      {loadingPlan === 'starter' ? "Patientez..." : "S'abonner"}
+                    <button
+                      disabled={loadingPlan === 'starter' || currentPlanKey === 'starter'}
+                      onClick={() => handleSubscribe('starter')}
+                      className="w-full text-center py-2 border border-slate-200 text-slate-700 rounded-xl font-medium text-sm hover:bg-slate-50 hover:border-slate-300 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      {currentPlanKey === 'starter' ? "Forfait actuel" : loadingPlan === 'starter' ? "Patientez..." : "Choisir Starter"}
                     </button>
                   </div>
 
                   {/* Plan Business */}
-                  <div className="border-2 border-brand-blue rounded-2xl p-6 relative bg-gradient-to-b from-brand-blue/5 to-white flex flex-col shadow-md shadow-brand-blue/10 hover:shadow-lg hover:shadow-brand-blue/20 hover:-translate-y-1 transition-all duration-300">
-                    <div className="absolute top-0 right-6 transform -translate-y-1/2 bg-brand-blue text-white px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest shadow-sm">
-                      Populaire
+                  <div className={`rounded-2xl p-6 relative bg-gradient-to-b from-brand-blue/5 to-white flex flex-col shadow-md shadow-brand-blue/10 hover:shadow-lg hover:shadow-brand-blue/20 hover:-translate-y-1 transition-all duration-300 ${currentPlanKey === "business" ? "border-2 border-emerald-500" : "border-2 border-brand-blue"}`}>
+                    <div className={`absolute top-0 right-6 transform -translate-y-1/2 text-white px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-widest shadow-sm ${currentPlanKey === "business" ? "bg-emerald-600" : "bg-brand-blue"}`}>
+                      {currentPlanKey === "business" ? "Actif" : "Populaire"}
                     </div>
                     <h4 className="text-lg font-bold text-brand-blue">Business</h4>
                     <p className="text-sm text-slate-500 mt-1">Pour la croissance.</p>
@@ -645,15 +658,19 @@ function SettingsContent() {
                       <span className="text-sm text-slate-500"> FCFA/mois</span>
                     </div>
                     <ul className="space-y-3 mb-6 flex-1">
-                      {["Multi-points de vente", "Multi-utilisateurs", "Supervision à distance", "Rapports avancés"].map((feature, i) => (
+                      {["Multi-points de vente", "Multi-utilisateurs", "Supervision à distance", "Rapports avancés & Exports PDF/CSV"].map((feature, i) => (
                         <li key={i} className="flex items-start gap-2 text-sm text-slate-700 leading-tight">
                           <Check className="w-4 h-4 text-brand-blue shrink-0 mt-0.5" />
                           {feature}
                         </li>
                       ))}
                     </ul>
-                    <button disabled={loadingPlan === 'business'} onClick={() => handleSubscribe('business')} className="w-full text-center py-2 bg-brand-blue text-white rounded-xl font-medium text-sm hover:bg-blue-600 hover:shadow-md transition-all disabled:opacity-70">
-                      {loadingPlan === 'business' ? "Patientez..." : "Mettre à niveau"}
+                    <button
+                      disabled={loadingPlan === 'business' || currentPlanKey === 'business'}
+                      onClick={() => handleSubscribe('business')}
+                      className="w-full text-center py-2 bg-brand-blue text-white rounded-xl font-medium text-sm hover:bg-blue-600 hover:shadow-md transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      {currentPlanKey === 'business' ? "Forfait actuel" : loadingPlan === 'business' ? "Patientez..." : "Passer en Business"}
                     </button>
                   </div>
 
