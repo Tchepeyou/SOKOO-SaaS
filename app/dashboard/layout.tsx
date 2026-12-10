@@ -336,7 +336,7 @@ export default function DashboardLayout({
             <Sidebar isOpen={isSidebarOpen} setIsOpen={setIsSidebarOpen} />
           </div>
         )}
-        <div className="flex flex-col flex-1 overflow-hidden print:overflow-visible print:block w-full relative z-0">
+        <div className="flex flex-col flex-1 overflow-hidden print:overflow-visible print:block w-full relative">
           {!isLocked && (
             <div className="print:hidden">
               <Header setSidebarOpen={setIsSidebarOpen} />
