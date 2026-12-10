@@ -22,7 +22,15 @@ import { toast } from "sonner";
 function ProductsContent() {
   const searchParams = useSearchParams();
   const urlSearch = searchParams.get("search");
+  const urlStatus = searchParams.get("status");
   const { activeLocationId } = useLocation();
+
+  const resolveStatusParam = (status: string | null) => {
+    if (status === "in_stock") return "En stock";
+    if (status === "low_stock") return "Stock Faible";
+    if (status === "out_of_stock") return "Rupture";
+    return "Tous";
+  };
 
   const rawProducts = useLiveQuery(() => {
     if (activeLocationId) {
@@ -33,7 +41,7 @@ function ProductsContent() {
   
   const products = rawProducts || [];
   const [searchQuery, setSearchQuery] = useState(urlSearch || "");
-  const [activeFilter, setActiveFilter] = useState("Tous");
+  const [activeFilter, setActiveFilter] = useState(() => resolveStatusParam(urlStatus));
   const [activeCategoryFilter, setActiveCategoryFilter] = useState("Toutes");
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -105,12 +113,18 @@ function ProductsContent() {
     }
   };
 
-  // Sync URL search param on load
+  // Sync URL params on load / navigation
   useEffect(() => {
-    if (urlSearch) {
+    if (urlSearch !== null) {
       setSearchQuery(urlSearch);
     }
   }, [urlSearch]);
+
+  useEffect(() => {
+    if (urlStatus) {
+      setActiveFilter(resolveStatusParam(urlStatus));
+    }
+  }, [urlStatus]);
 
   const filteredProducts = useMemo(() => {
     return products.filter(p => {
@@ -119,9 +133,9 @@ function ProductsContent() {
                             (p.barcode && p.barcode.toLowerCase().includes(searchQuery.toLowerCase()));
       
       const matchesFilter = activeFilter === "Tous" || 
-                            (activeFilter === "En stock" && p.stock > LOW_STOCK_THRESHOLD) ||
+                            (activeFilter === "En stock" && p.stock > 0) ||
                             (activeFilter === "Stock Faible" && p.stock > 0 && p.stock <= LOW_STOCK_THRESHOLD) ||
-                            (activeFilter === "Rupture" && p.stock === 0);
+                            (activeFilter === "Rupture" && p.stock <= 0);
 
       const matchesCategory = activeCategoryFilter === "Toutes" ||
                               p.category.toLowerCase() === activeCategoryFilter.toLowerCase();
@@ -457,6 +471,52 @@ function ProductsContent() {
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Quick Stock Status Pills */}
+          <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-center gap-2 bg-white">
+            {(["Tous", "En stock", "Stock Faible", "Rupture"] as const).map((status) => {
+              const count =
+                status === "Tous"
+                  ? products.length
+                  : status === "En stock"
+                  ? products.filter((p) => p.stock > 0).length
+                  : status === "Stock Faible"
+                  ? products.filter((p) => p.stock > 0 && p.stock <= LOW_STOCK_THRESHOLD).length
+                  : products.filter((p) => p.stock <= 0).length;
+              const isActive = activeFilter === status;
+              return (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => setActiveFilter(status)}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                    isActive
+                      ? "bg-slate-900 text-white shadow-sm"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {status}
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] ${
+                      isActive ? "bg-white/20 text-white" : "bg-white text-slate-700"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+            {activeCategoryFilter !== "Toutes" && (
+              <button
+                type="button"
+                onClick={() => setActiveCategoryFilter("Toutes")}
+                className="px-3 py-1 rounded-full text-xs font-semibold bg-blue-50 text-brand-blue border border-blue-200 flex items-center gap-1 hover:bg-blue-100 transition-colors"
+              >
+                {activeCategoryFilter}
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
 
           {/* Table */}

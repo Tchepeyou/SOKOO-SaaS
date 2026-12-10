@@ -132,6 +132,7 @@ export default function DashboardPage() {
           icon={Package}
           variant="blue"
           description="Articles disponibles"
+          href="/dashboard/products?status=in_stock"
         />
         <StatCard
           title="Ventes du jour"
@@ -139,6 +140,7 @@ export default function DashboardPage() {
           icon={TrendingUp}
           variant="green"
           description={`${todayRevenue.toLocaleString("fr-FR")} FCFA encaissés`}
+          href="/dashboard/sales?period=today"
         />
         <StatCard
           title="Stock Faible"
@@ -146,6 +148,7 @@ export default function DashboardPage() {
           icon={AlertTriangle}
           variant="orange"
           description={`${LOW_STOCK_THRESHOLD} unités ou moins`}
+          href="/dashboard/alerts?filter=low"
         />
         <StatCard
           title="En Rupture"
@@ -153,6 +156,7 @@ export default function DashboardPage() {
           icon={ArchiveX}
           variant="red"
           description="Réapprovisionnement requis"
+          href="/dashboard/alerts?filter=out"
         />
       </div>
 

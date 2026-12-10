@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { Suspense, useState, useEffect, useMemo } from "react";
+import { useSearchParams } from "next/navigation";
 import { useLiveQuery } from "dexie-react-hooks";
 import { db, Sale } from "@/lib/db";
 import { ReceiptText, Search, Calendar, ChevronRight, X, Printer, Wallet, Smartphone, CreditCard, Banknote, ShoppingCart, BarChart3, Lock } from "lucide-react";
@@ -13,7 +14,9 @@ import { useLocation } from "@/lib/contexts/LocationContext";
 import { usePlan } from "@/lib/contexts/PlanContext";
 import { cn } from "@/lib/utils";
 
-export default function SalesPage() {
+function SalesContent() {
+  const searchParams = useSearchParams();
+  const urlPeriod = searchParams.get("period");
   const { activeLocationId } = useLocation();
   const { entitlements } = usePlan();
   const [isMounted, setIsMounted] = useState(false);
@@ -31,10 +34,22 @@ export default function SalesPage() {
   
   const [searchQuery, setSearchQuery] = useState("");
   const [filterMethod, setFilterMethod] = useState<string>("Toutes");
+  const [periodFilter, setPeriodFilter] = useState<"all" | "today" | "week">(
+    urlPeriod === "today" ? "today" : urlPeriod === "week" ? "week" : "all"
+  );
   const [selectedSale, setSelectedSale] = useState<Sale | null>(null);
 
+  useEffect(() => {
+    if (urlPeriod === "today") {
+      setPeriodFilter("today");
+    } else if (urlPeriod === "week") {
+      setPeriodFilter("week");
+    }
+  }, [urlPeriod]);
+
+  const todayKey = getLocalDateKey(new Date());
+
   const { todayRevenue, todaySalesCount, averageBasket } = useMemo(() => {
-    const todayKey = getLocalDateKey(new Date());
     const todaysSales = allSales.filter(s => getLocalDateKey(s.timestamp || s.date) === todayKey);
     
     const revenue = todaysSales.reduce((sum, s) => sum + s.total, 0);
@@ -45,19 +60,31 @@ export default function SalesPage() {
       todaySalesCount: count,
       averageBasket: count > 0 ? Math.round(revenue / count) : 0
     };
-  }, [allSales]);
+  }, [allSales, todayKey]);
 
-  const filteredSales = allSales.filter(sale => {
-    const q = searchQuery.toLowerCase();
-    const matchesSearch =
-      !q ||
-      sale.id.toLowerCase().includes(q) ||
-      (sale.user && sale.user.toLowerCase().includes(q)) ||
-      (sale.items && sale.items.some(i => i.productName.toLowerCase().includes(q)));
-    const method = sale.paymentMethod || "Espèces";
-    const matchesMethod = filterMethod === "Toutes" || method === filterMethod;
-    return matchesSearch && matchesMethod;
-  });
+  const filteredSales = useMemo(() => {
+    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return allSales.filter(sale => {
+      const q = searchQuery.toLowerCase();
+      const matchesSearch =
+        !q ||
+        sale.id.toLowerCase().includes(q) ||
+        (sale.user && sale.user.toLowerCase().includes(q)) ||
+        (sale.items && sale.items.some(i => i.productName.toLowerCase().includes(q)));
+      const method = sale.paymentMethod || "Espèces";
+      const matchesMethod = filterMethod === "Toutes" || method === filterMethod;
+
+      let matchesPeriod = true;
+      if (periodFilter === "today") {
+        matchesPeriod = getLocalDateKey(sale.timestamp || sale.date) === todayKey;
+      } else if (periodFilter === "week") {
+        const ts = sale.timestamp || new Date(sale.date).getTime();
+        matchesPeriod = ts >= sevenDaysAgo;
+      }
+
+      return matchesSearch && matchesMethod && matchesPeriod;
+    });
+  }, [allSales, searchQuery, filterMethod, periodFilter, todayKey]);
 
   const availablePaymentMethods = useMemo(
     () => mergeUniqueOptions(DEFAULT_PAYMENT_METHODS, allSales.map((s) => s.paymentMethod)),
@@ -82,7 +109,7 @@ export default function SalesPage() {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-8rem)] overflow-hidden print:h-auto print:overflow-visible relative">
+    <div className="flex flex-col lg:h-[calc(100vh-8rem)] lg:overflow-hidden pb-6 lg:pb-0 print:h-auto print:overflow-visible relative">
       
       {/* Hidden Receipt for Printing */}
       {selectedSale && (
@@ -139,15 +166,24 @@ export default function SalesPage() {
               <p className="text-xl font-bold text-slate-900">{averageBasket.toLocaleString()} FCFA</p>
             </div>
           </div>
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-100 p-4 flex items-center gap-4">
+          <button
+            type="button"
+            onClick={() => setPeriodFilter(periodFilter === "today" ? "all" : "today")}
+            className={cn(
+              "bg-white rounded-2xl shadow-sm border p-4 flex items-center gap-4 text-left transition-all cursor-pointer",
+              periodFilter === "today"
+                ? "border-brand-blue ring-1 ring-brand-blue/30 bg-blue-50/30"
+                : "border-slate-100 hover:border-slate-200"
+            )}
+          >
             <div className="p-3 bg-orange-100 text-orange-600 rounded-xl">
               <ReceiptText className="w-6 h-6" />
             </div>
             <div>
-              <p className="text-sm font-medium text-slate-500">Ventes d'Aujourd'hui</p>
+              <p className="text-sm font-medium text-slate-500">Ventes d&apos;Aujourd&apos;hui</p>
               <p className="text-xl font-bold text-slate-900">{todaySalesCount}</p>
             </div>
-          </div>
+          </button>
         </div>
       </div>
 
@@ -158,36 +194,96 @@ export default function SalesPage() {
           "flex-1 flex-col bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden min-h-0",
           selectedSale ? "hidden lg:flex" : "flex"
         )}>
-          <div className="p-4 border-b border-slate-100 shrink-0 flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-400" />
-              <input 
-                type="text" 
-                placeholder="Rechercher par ID ou vendeur..." 
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border-0 ring-1 ring-inset ring-slate-200 rounded-xl focus:ring-2 focus:ring-brand-blue"
-              />
+          <div className="p-4 border-b border-slate-100 shrink-0 space-y-3">
+            {/* Period Filter Pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPeriodFilter("today")}
+                className={cn(
+                  "px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all flex items-center gap-1.5",
+                  periodFilter === "today"
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                )}
+              >
+                Aujourd&apos;hui
+                <span className={cn(
+                  "px-1.5 py-0.5 rounded-full text-[10px]",
+                  periodFilter === "today" ? "bg-white/20 text-white" : "bg-white text-slate-700"
+                )}>
+                  {todaySalesCount}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPeriodFilter("week")}
+                className={cn(
+                  "px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all",
+                  periodFilter === "week"
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                )}
+              >
+                7 derniers jours
+              </button>
+              <button
+                type="button"
+                onClick={() => setPeriodFilter("all")}
+                className={cn(
+                  "px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all",
+                  periodFilter === "all"
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                )}
+              >
+                Toutes ({allSales.length})
+              </button>
             </div>
-            <select 
-              value={filterMethod}
-              onChange={(e) => setFilterMethod(e.target.value)}
-              className="py-2.5 px-4 bg-slate-50 border-0 ring-1 ring-inset ring-slate-200 rounded-xl focus:ring-2 focus:ring-brand-blue text-slate-700 font-medium"
-            >
-              <option value="Toutes">Toutes les méthodes</option>
-              {availablePaymentMethods.map((method) => (
-                <option key={method} value={method}>
-                  {method === "Carte" ? "Carte bancaire" : method}
-                </option>
-              ))}
-            </select>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-slate-400" />
+                <input 
+                  type="text" 
+                  placeholder="Rechercher par ID, produit ou vendeur..." 
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border-0 ring-1 ring-inset ring-slate-200 rounded-xl focus:ring-2 focus:ring-brand-blue"
+                />
+              </div>
+              <select 
+                value={filterMethod}
+                onChange={(e) => setFilterMethod(e.target.value)}
+                className="py-2.5 px-4 bg-slate-50 border-0 ring-1 ring-inset ring-slate-200 rounded-xl focus:ring-2 focus:ring-brand-blue text-slate-700 font-medium"
+              >
+                <option value="Toutes">Toutes les méthodes</option>
+                {availablePaymentMethods.map((method) => (
+                  <option key={method} value={method}>
+                    {method === "Carte" ? "Carte bancaire" : method}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           <div className="flex-1 overflow-y-auto p-4 bg-slate-50/50">
             <div className="space-y-3">
               {filteredSales.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-full text-slate-500 py-10">
+                <div className="flex flex-col items-center justify-center h-full text-slate-500 py-10 text-center">
                   <ReceiptText className="w-12 h-12 mb-3 text-slate-300" />
-                  <p>Aucune vente trouvée.</p>
+                  <p className="font-medium text-slate-700">
+                    {periodFilter === "today"
+                      ? "Aucune vente enregistrée aujourd'hui."
+                      : "Aucune vente trouvée."}
+                  </p>
+                  {periodFilter !== "all" && allSales.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPeriodFilter("all")}
+                      className="mt-3 text-xs font-semibold text-brand-blue hover:underline"
+                    >
+                      Voir tout l&apos;historique ({allSales.length})
+                    </button>
+                  )}
                 </div>
               ) : (
                 filteredSales.map(sale => {
@@ -324,5 +420,13 @@ export default function SalesPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function SalesPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-center text-slate-500">Chargement de l&apos;historique...</div>}>
+      <SalesContent />
+    </Suspense>
   );
 }
