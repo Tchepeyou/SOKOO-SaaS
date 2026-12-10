@@ -21,7 +21,6 @@ import { toast } from "sonner";
 import { LocationProvider } from "@/lib/contexts/LocationContext";
 import { PlanProvider } from "@/lib/contexts/PlanContext";
 import { resolvePlanFromOrgData } from "@/lib/plans";
-import MobileNavBar from "@/components/dashboard/MobileNavBar";
 
 export default function DashboardLayout({
   children,
@@ -358,15 +357,10 @@ export default function DashboardLayout({
               </button>
             </div>
           )}
-          <main className="flex-1 overflow-y-auto print:overflow-visible bg-white md:rounded-tl-3xl md:border-t md:border-l md:border-slate-200 shadow-sm p-4 md:p-6 lg:p-8 pb-28 md:pb-6 lg:pb-8 print:p-0 print:border-none print:shadow-none">
+          <main className="flex-1 overflow-y-auto print:overflow-visible bg-white md:rounded-tl-3xl md:border-t md:border-l md:border-slate-200 shadow-sm p-4 md:p-6 lg:p-8 pb-8 md:pb-6 lg:pb-8 print:p-0 print:border-none print:shadow-none">
             {children}
           </main>
         </div>
-        {!isLocked && (
-          <div className="print:hidden">
-            <MobileNavBar />
-          </div>
-        )}
         {!isLocked && (
           <div className="print:hidden">
             <WhatsAppButton />

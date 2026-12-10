@@ -466,10 +466,10 @@ export default function POSPage() {
         </div>
 
         {/* ============================================================
-            MOBILE FLOATING CART BAR (cleanly above MobileNavBar, zero overlap!)
+            MOBILE FLOATING CART BAR (clean bottom sticky bar, no MobileNavBar!)
            ============================================================ */}
         {cart.length > 0 && !isMobileCartOpen && !showSuccess && (
-          <div className="lg:hidden fixed left-4 right-4 bottom-[92px] z-40 animate-in fade-in slide-in-from-bottom-3 duration-200">
+          <div className="lg:hidden fixed left-4 right-4 md:left-[17rem] bottom-4 z-40 animate-in fade-in slide-in-from-bottom-3 duration-200">
             <button
               type="button"
               onClick={() => setIsMobileCartOpen(true)}

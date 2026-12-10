@@ -18,6 +18,7 @@ import {
   RefreshCw,
   HardDrive,
   CheckCircle2,
+  Menu,
 } from "lucide-react";
 import { useState, useEffect, useRef, useMemo } from "react";
 import Link from "next/link";
@@ -311,7 +312,7 @@ export default function Header({ setSidebarOpen }: HeaderProps) {
   };
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 flex-shrink-0 items-center justify-between border-b-0 bg-slate-50 px-4 sm:px-6 lg:px-8 print:hidden">
+    <header className="sticky top-0 z-30 flex h-16 flex-shrink-0 items-center justify-between border-b-0 bg-slate-50 px-3 sm:px-6 lg:px-8 print:hidden">
       {/* Mobile Search Overlay */}
       {isSearchOpen && (
         <div
@@ -369,14 +370,24 @@ export default function Header({ setSidebarOpen }: HeaderProps) {
         </div>
       )}
 
-      <div className="flex items-center flex-1">
-        <Link href="/dashboard" className="sm:hidden flex items-center gap-2 mr-4">
+      <div className="flex items-center flex-1 min-w-0">
+        {/* Mobile & Small Tablet Menu Button */}
+        <button
+          type="button"
+          onClick={() => setSidebarOpen(true)}
+          aria-label="Ouvrir le menu de navigation"
+          className="md:hidden mr-2 flex h-9 w-9 items-center justify-center rounded-xl bg-white border border-slate-200/80 text-slate-700 shadow-sm hover:bg-slate-100 hover:text-slate-900 active:scale-95 transition-all shrink-0"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+
+        <Link href="/dashboard" className="sm:hidden flex items-center gap-1.5 mr-2 min-w-0">
           <img
             src="/sokoo_logo_s_only_perfect.png"
             alt="Sokoo"
-            className="h-8 w-auto object-contain drop-shadow-sm py-0.5"
+            className="h-7 w-auto object-contain drop-shadow-sm py-0.5 shrink-0"
           />
-          <span className="font-bold text-xl text-slate-900 tracking-tight">Sokoo</span>
+          <span className="font-bold text-lg text-slate-900 tracking-tight truncate">Sokoo</span>
         </Link>
 
         {/* Search Bar Desktop (Instant Offline Dexie Search) */}
@@ -458,7 +469,7 @@ export default function Header({ setSidebarOpen }: HeaderProps) {
         </div>
       </div>
 
-      <div className="flex items-center gap-x-2.5 sm:gap-x-4">
+      <div className="flex items-center gap-x-1.5 sm:gap-x-4 shrink-0">
         {/* Mobile Search Icon */}
         <button
           className="sm:hidden p-2 text-slate-400 hover:text-slate-500 rounded-full hover:bg-slate-100 transition-colors"
